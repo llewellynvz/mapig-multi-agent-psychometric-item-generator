@@ -77,6 +77,20 @@ def test_the_run_limit_wins_over_the_facet_floor(monkeypatch):
     assert not any("facet '" in w for w in final.audit.warnings)
 
 
+def test_the_run_limit_is_50_items():
+    assert MAX_ITEMS_PER_RUN == 50
+
+
+def test_facets_above_the_run_limit_are_left_out(monkeypatch):
+    out = _run_node(monkeypatch, (1,) * (MAX_ITEMS_PER_RUN + 2), 5)
+
+    names = [f.facet_name for f in out["facet_mapping"].facets]
+    assert names == [f"F{i}" for i in range(MAX_ITEMS_PER_RUN)]
+    assert out["user_request"].item_count == MAX_ITEMS_PER_RUN
+    assert f"facets: {MAX_ITEMS_PER_RUN + 2}" in out["audit_warnings"][0]
+    assert f"Only the first {MAX_ITEMS_PER_RUN} facets are kept" in out["audit_warnings"][0]
+
+
 def test_a_requested_single_factor_wins_over_the_mapper(monkeypatch):
     monkeypatch.setattr(facet_mapper, "invoke_structured_with_usage", lambda *a, **k: (_mapper_reply((1, 1, 1)), TokenUsage()))
     monkeypatch.setattr(facet_mapper.settings, "APP_MODE", "claude")

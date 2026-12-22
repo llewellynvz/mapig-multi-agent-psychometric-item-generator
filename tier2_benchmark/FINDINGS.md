@@ -1,7 +1,7 @@
 # MAPIG Tier 2 Replication Validation — Findings Report
 
 **Date:** 2026-09-28 (revised)
-**Prepared by:** Leon De Beer (NTNU) with Hermes Agent (automated replication harness)
+**Prepared by:** Leon De Beer (NTNU)
 **Scope:** Tier 2 replication benchmark of MAPIG's pseudo-factor analysis (PFA) and item-generation pipeline against four published instruments.
 **Revision:** 2026-09-28 — eight fixes applied and committed to a fork; burnout re-evaluated under a CBI-faithful definition (§4.6); verbatim/copyright check added (§4.9).
 

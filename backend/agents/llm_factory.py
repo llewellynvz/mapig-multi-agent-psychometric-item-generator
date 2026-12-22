@@ -13,15 +13,15 @@ from backend.settings import settings
 # Agent model overrides for cost optimization
 # Format: "agent_name": ("provider", "model_name")
 AGENT_MODEL_OVERRIDES = {
-    "bias_reviewer": ("openai", settings.AUX_OPENAI_MODEL),  # Cost-effective for fairness detection
-    "critic": ("openai", settings.AUX_OPENAI_MODEL),  # Cost-effective, has rule fallback (90% zero-token)
+    "bias_reviewer": ("openai", settings.AUX_OPENAI_MODEL),
+    "critic": ("openai", settings.AUX_OPENAI_MODEL),
     # Phase 14-16: PFA + Expert Panel + Persona Validator
-    "persona_validator": ("openai", settings.AUX_OPENAI_MODEL),  # Lightweight ambiguity detection
-    "expert_panel_psychometric": ("openai", settings.AUX_OPENAI_MODEL),  # Cost-controlled face validity
-    "expert_panel_domain": ("openai", settings.AUX_OPENAI_MODEL),  # Cost-controlled construct fidelity
-    "expert_panel_localization": ("openai", settings.AUX_OPENAI_MODEL),  # Cost-controlled cultural fit
+    "persona_validator": ("openai", settings.AUX_OPENAI_MODEL),
+    "expert_panel_psychometric": ("openai", settings.AUX_OPENAI_MODEL),
+    "expert_panel_domain": ("openai", settings.AUX_OPENAI_MODEL),
+    "expert_panel_localization": ("openai", settings.AUX_OPENAI_MODEL),
     # Phase 17: Synthetic-respondent pilot
-    "synthetic_respondent": ("openai", settings.AUX_OPENAI_MODEL),  # One cheap call per simulated respondent
+    "synthetic_respondent": ("openai", settings.AUX_OPENAI_MODEL),
 }
 
 # Default per-request client timeout; agents with long outputs (meta_editor)

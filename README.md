@@ -18,7 +18,7 @@ MAPIG needs four inputs.
 
 | Input | Example |
 |---|---|
-| Construct name | `Workplace belonging` |
+| Construct name | `Workplace belonging` (Jena & Pradhan, 2018) |
 | Construct definition | What the construct is, which facets it has and what it excludes |
 | Target population | `Full-time employees in hybrid work` |
 | Response scale | `5-point Likert: Strongly disagree to Strongly agree` |
@@ -36,7 +36,7 @@ A finished run returns these results.
 | Comparison | One instrument for the same construct and one for a related construct |
 | Audit record | Run identifiers, stop reason, warnings and cost |
 
-Results stay in the browser tab only. Download them as CSV, JSON or Markdown before you close or reload the page. The JSON file holds the complete result.
+The browser saves your last result and your inputs on this computer, and they come back when you open MAPIG in the same browser again. Starting another run deletes the saved result, so first download a result you want to keep as CSV, JSON or Markdown. The JSON file holds the complete result. **Clear Results** at the top of the page removes the result and keeps your inputs. On a shared computer, clear the site data of the browser when you finish.
 
 ### How many items a run writes
 
@@ -94,7 +94,7 @@ In paid mode your construct text and items go to the model and search providers.
 3. Start Ollama, start MAPIG with `venv/bin/python run_dev.py` and open `http://localhost:3000`.
 4. Open **API & models** in the top bar, choose local models, save and restart MAPIG.
 
-Local mode was tested on Windows 11 with an 8 GB laptop GPU and 96 GB of memory. One run took about 7 minutes with `gemma4-e2b-mapig` and about 35 minutes with a 12B model.
+An earlier revision of local mode was tested on Windows 11 with an 8 GB laptop GPU and 96 GB of memory. One run took about 7 minutes with `gemma4-e2b-mapig` and about 35 minutes with a 12B model.
 
 <details>
 <summary>Local mode settings and behaviour</summary>
@@ -111,7 +111,7 @@ If Ollama is closed or a model is missing, MAPIG starts but refuses to run, and 
 
 | Setting | Default in local mode | Use |
 |---|---|---|
-| `LOCAL_LLM_MODEL` | `gemma4-e2b-mapig` | The Ollama chat model. Build it from a Modelfile with `num_ctx 32768`. Other models are untested |
+| `LOCAL_LLM_MODEL` | `gemma4-e2b-mapig` | The Ollama chat model. Build it from a Modelfile with `num_ctx 32768`. Other models are untested apart from the 12B model named above |
 | `LOCAL_EMBEDDING_MODEL` | `embeddinggemma` | The embedding model |
 | `DEDUP_THRESHOLD` | `0.913` | The duplicate cut-off for `embeddinggemma`. Recalibrate it for another embedding model |
 | `PIPELINE_TIME_BUDGET_SECS` | `14400` | The time limit in seconds for one run |
@@ -139,7 +139,7 @@ OPENAI_API_KEY=your-key
 SEARCH_PROVIDER=openalex
 ```
 
-To search with Perplexity, set `SEARCH_PROVIDER=perplexity` and `PERPLEXITY_API_KEY`. Perplexity searches only the domains you allow. The web form sends its own list. For direct API calls, set `PERPLEXITY_DOMAIN_FILTER` to a list such as `doi.org,psycnet.apa.org,link.springer.com`.
+To search with Perplexity, set `SEARCH_PROVIDER=perplexity` and `PERPLEXITY_API_KEY`. The literature search with Perplexity uses only the domains you allow. The web form sends its own list. For direct API calls, set `PERPLEXITY_DOMAIN_FILTER` to a list such as `doi.org,psycnet.apa.org,link.springer.com`. The search for comparison instruments and their item texts can also use other websites.
 
 For OpenRouter, put its key in `CLAUDE_API_KEY` and add `CLAUDE_BASE_URL=https://openrouter.ai/api/v1`. The file `.env.example` lists more settings. Its keys are empty and its mode is `openai`, so do not copy it without changes.
 
@@ -163,11 +163,11 @@ The workflow is a LangGraph graph with 14 nodes in [`backend/graph.py`](./backen
 <summary>Decision rules and default thresholds</summary>
 
 - **Extra items.** The writer drafts 1.3 times the requested number and never more than 5 extra items. It drafts no extra items for sets of 12 or more.
-- **Validation.** Each item gets a score from 1 to 10 on correspondence with the construct (weight 0.50), distinctiveness (0.25), clarity (0.15) and specificity (0.10). An item passes at a weighted score of 7.0. MAPIG rewrites the items below that score and stops after three validation attempts.
-- **Items that never pass.** After the last attempt MAPIG drops items below 5.0 and flags the remaining items below 7.0 in the audit record. It keeps an item below 5.0 only when the set or a facet would otherwise have too few items. If the validator itself fails, items that it scored before and that were not rewritten keep their score. The others stay in the set with a placeholder score of 5.0, marked as not accepted, and the audit record says that the validation failed.
+- **Validation.** Each item gets a score from 1 to 10 on correspondence with the construct (weight 0.50), distinctiveness (0.25), clarity (0.15) and specificity (0.10). An item passes at a weighted score of 7.0. MAPIG rewrites the items below that score. It stops after three validation attempts, or after an earlier attempt once 150 seconds of the run have passed. With a time limit above 1800 seconds this point moves to one twelfth of the limit (20 minutes in local mode), and with a limit below 300 seconds it comes sooner.
+- **Items that never pass.** When it stops, MAPIG drops items below 5.0 and flags the remaining items below 7.0 in the audit record. It keeps an item below 5.0 only when the set or a facet would otherwise have too few items. If the validator itself fails, items that it scored before and that were not rewritten keep their score. The others stay in the set with a placeholder score of 5.0, marked as not accepted, and the audit record says that the validation failed.
 - **Reviews.** Reviewers rate each problem from 1 to 5. The meta editor receives problems rated 3 or higher.
-- **Critic.** Clear cases are decided by fixed rules, and a language model decides borderline cases only. The loop also stops when the items barely change between rounds.
-- **Duplicates.** Two items with an embedding similarity of 0.85 or higher count as duplicates, and one is dropped.
+- **Critic.** Clear cases are decided by fixed rules, and a language model decides borderline cases only. The loop also stops when the reviewers repeat largely the same comments as in the round before (a word overlap of 0.70 or more, checked from the third review on). Problems can then remain open, so read the review record in the downloaded file.
+- **Duplicates.** Two items with an embedding similarity above 0.85 count as duplicates (0.913 with the default embedding model of local mode), and one is dropped. MAPIG keeps a near-duplicate only when its facet would otherwise fall below the minimum.
 - **Reverse-keyed items.** All items are positively keyed. MAPIG does not follow a request for reverse-keyed items. If the writer labels an item as reverse-keyed all the same, MAPIG resets the label, and the audit record says how many items this concerns so that you can check their wording.
 - **Bias types.** The bias reviewer looks for construct, linguistic, cultural reference, socioeconomic, context access, protected attribute and intersectional bias.
 
@@ -194,10 +194,10 @@ The persona check flags an item when the standard deviation of its ratings reach
 
 | Statistic | Meaning and cut-off used |
 |---|---|
-| Tucker's congruence | Agreement between the estimated loadings and the expected pattern. From 0.85 it counts as fair and from 0.95 as excellent (Lorenzo-Seva & ten Berge, 2006) |
+| Tucker's congruence | Agreement between the estimated loadings and the expected pattern. From 0.85 to 0.94 the similarity is fair, and above 0.95 two factors can be considered equal (Lorenzo-Seva & ten Berge, 2006). MAPIG labels the upper band excellent and starts it at 0.95 |
 | Factor recovery | Share of facets where at least half of the items load highest on their own factor with a loading of 0.30 or more |
 | RMSR | Average size of the residuals. Below 0.05 counts as good |
-| CAF | Common part accounted for by the factors (Lorenzo-Seva et al., 2011). MAPIG counts values above 0.70 as good |
+| CAF | Common part accounted for by the factors (Lorenzo-Seva et al., 2011). MAPIG reports the value and applies no cut-off |
 | Pseudo-omega | Consistency estimated from the loadings. It is reported apart from pseudo-alpha |
 | Identifiability | Based on the degrees of freedom of the factor model. A `saturated` model reproduces the matrix by design, so its fit values carry no information |
 | Redundant pairs | Item pairs with a similarity above 0.75, or a weighted topological overlap of 0.25 or higher |
@@ -244,12 +244,13 @@ The file works without encryption. To encrypt it for sharing, delete the shipped
 
 The critic option (`use_chatgpt_critics`) is on by default in the web form and off by default in the API. In local mode one Ollama chat model and one embedding model do all of this work.
 
-**Cost.** One paid run with 2 items in total cost about 0.36 USD in December 2026. Cost grows with the number of items and facets. The results show the cost of each run in US dollars. MAPIG uses the amount that OpenRouter bills, or the list prices of 21 December 2026 in [`backend/pricing.py`](./backend/pricing.py). The total covers the writing, review and check calls. It leaves out search, embeddings and the analytics calls. A billed call without a usable answer counts for the validator and the critic, but not for the other agents. A warning marks the total as partial when a model has no known price.
+**Cost.** One paid run with 2 items in total cost about 0.36 USD in December 2026 with an earlier revision. Cost grows with the number of items and facets. The results of a paid run show its cost in US dollars. MAPIG uses the amount that OpenRouter bills, or the list prices of 21 December 2026 in [`backend/pricing.py`](./backend/pricing.py). The total covers the writing, review and check calls. It leaves out search, embeddings and the analytics calls. A billed call whose reply was cut off, filtered or not usable can be missing from the total for any agent, so the reported cost can be too low. A warning marks the total as partial when a model has no known price.
 
-**Audit trail.** Every run returns an audit record with the run identifiers, the time, the number of rounds, the stop reason, the validation attempts and the cost for each group of models. It names the models that scored the items, the embedding model and the tokens used by each model that wrote, reviewed or checked items. It also lists warnings, for example for the run limit, items without a validator score, removed copies or a partial cost. The backend log adds one `LLM_CALL` line for each structured agent call. That line names the agent, the model, the time and the token counts.
+**Audit trail.** Every run returns an audit record with the run identifiers, the time, the number of rounds, the stop reason, the validation attempts and the cost for each group of models. It names the models that scored the items, the embedding model and the tokens used by each model that wrote, reviewed or checked items. It also lists warnings, for example for the run limit, items without a validator score, removed copies or a partial cost. The backend log adds one `LLM_CALL` line for each structured agent call. That line names the agent, the model, the time and the token counts. For the validator the token total stands in a separate line that starts with `Validated`.
 
 ## Reproducibility and limitations
 
+- **What was tested.** This version passed its automated tests, and a complete run with local models was done on Linux during its preparation. It has not yet been run with paid models, deployed on Vercel or tested on Windows. The paid cost and the Windows run times on this page come from an earlier revision.
 - **Generated items vary.** The same input can give different items on each run because model answers and search results vary. The default temperature of 0.2 lowers this variation and does not remove it. Newer Claude models receive no temperature at all.
 - **Fixed parts.** Mock mode returns the same result each time. Network communities and simulated traits use a fixed random seed.
 - **Models are retired.** Commit `c542278` holds the revision used for the benchmark study. Its default Claude model, `claude-sonnet-4-5`, was retired by its provider on 30 November 2026, so a rerun needs a newer model.
@@ -267,7 +268,7 @@ The critic option (`use_chatgpt_critics`) is on by default in the web form and o
 <details>
 <summary>Configuration</summary>
 
-MAPIG reads these settings from the environment or from `.env`. A wrong value stops `run_dev.py` with a message that names the setting.
+MAPIG reads these settings from the environment or from `.env`. An unknown `APP_MODE` or text in place of a number stops `run_dev.py` with a message that names the setting. An unknown `SEARCH_PROVIDER` does not stop it, and MAPIG then uses only the evidence in `data/approved_sources`.
 
 | Setting | Default | Use |
 |---|---|---|
@@ -276,7 +277,7 @@ MAPIG reads these settings from the environment or from `.env`. A wrong value st
 | `CLAUDE_BASE_URL` | Unset | Address of OpenRouter if you use it for Claude |
 | `OPENAI_TEMPERATURE` | `0.2` | Leave it empty for models that accept only their own default |
 | `SEARCH_PROVIDER` | `perplexity` | `perplexity`, `openalex`, `local` or `hybrid`. The first and last need a Perplexity key |
-| `PERPLEXITY_DOMAIN_FILTER` | Empty | Domains that Perplexity may search. The web form sends its own list |
+| `PERPLEXITY_DOMAIN_FILTER` | Empty | Domains for the literature search with Perplexity. The web form sends its own list |
 | `PIPELINE_TIME_BUDGET_SECS` | `1800` | Time limit for one run. On Vercel it is always 300 |
 | `DEDUP_THRESHOLD` | `0.85` | Similarity that marks two items as duplicates |
 | `DERIVATIVE_GUARD_THRESHOLD` | `0.80` | Text similarity that marks an item as a copy |
@@ -323,7 +324,7 @@ The backend runs two generations at once, or one in local mode. It answers 429 w
 | `construct_exclusions` | None | What the construct is not. It also names the construct for the discriminant comparison |
 | `example_item`, `native_construct` | None | A style example and the construct name in another language |
 | `cultural_group`, `language` | None, `English` | Cultural context and target language |
-| `approved_domains`, `exclude_sources` | Empty | Domains Perplexity may search, and sources the search is told to avoid |
+| `approved_domains`, `exclude_sources` | Empty | Domains for the literature search with Perplexity, and sources the search is told to avoid |
 | `human_feedback`, `previous_items` | None, empty | Your comments and the items of an earlier round |
 | `model_provider` | `claude` | `claude` or `openai` |
 | `use_chatgpt_critics` | `false` | Runs the three reviewers and the critic on `CHATGPT_CRITIC_MODEL` |
@@ -358,6 +359,8 @@ Connect the repository to Vercel with the Next.js preset, add the settings of pa
 
 <details>
 <summary>Tests and logs</summary>
+
+The website tests and the linter ask for a newer Node.js than MAPIG itself. Use 20.19 or later in version 20, 22.13 or later in version 22, or version 24 and above.
 
 ```bash
 venv/bin/python -m pip install pytest==9.0.2
@@ -435,6 +438,7 @@ Proprietary. Personal, academic, and internal research use is permitted. Redistr
 - DeVellis, R. F., & Thorpe, C. T. (2021). *Scale development: Theory and applications*. Sage.
 - Golino, H. F., & Epskamp, S. (2017). Exploratory graph analysis: A new approach for estimating the number of dimensions in psychological research. *PLOS ONE*, *12*(6), e0174035. https://doi.org/10.1371/journal.pone.0174035
 - Hommel, B. E., & Arslan, R. C. (2025). Language models accurately infer correlations between psychological items and scales from text alone. *Advances in Methods and Practices in Psychological Science*, *8*(4). https://doi.org/10.1177/25152459251377093
+- Jena, L. K., & Pradhan, S. (2018). Conceptualizing and validating workplace belongingness scale. *Journal of Organizational Change Management*, *31*(2), 451–462. https://doi.org/10.1108/JOCM-05-2017-0195
 - Keane, D., & McNaughton, R. (2026). *Using generative AI to enhance psychometric scale development in market research*. SSRN. https://doi.org/10.2139/ssrn.7806267
 - Kline, P. (2015). *A handbook of test construction: Introduction to psychometric design*. Routledge.
 - Krippendorff, K. (2018). *Content analysis: An introduction to its methodology* (4th ed.). Sage.

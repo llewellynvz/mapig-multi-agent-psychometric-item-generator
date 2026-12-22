@@ -417,11 +417,12 @@ def _check_item_diversity(items: List[DraftItem]) -> None:
 def _item_limit_warnings(requested: int, floor: int, per_facet: int, facets: int) -> List[str]:
     if facets * max(requested, floor) <= MAX_ITEMS_PER_RUN:
         return []
-    total = per_facet * facets
+    kept = min(facets, MAX_ITEMS_PER_RUN)
+    cut_note = f" Only the first {kept} facets are kept." if kept < facets else ""
     floor_note = f" The minimum of {floor} per facet could not be kept." if per_facet < floor else ""
     return [
         f"Requested: {requested} items per facet, facets: {facets}. A run is limited to "
-        f"{MAX_ITEMS_PER_RUN} items, so each facet gets {per_facet} ({total} in total).{floor_note}"
+        f"{MAX_ITEMS_PER_RUN} items, so each facet gets {per_facet} ({per_facet * kept} in total).{cut_note}{floor_note}"
     ]
 
 
@@ -435,11 +436,13 @@ def facet_mapper_node(state: GraphState) -> GraphState:
         resp, usage = map_facets(request, state.get("evidence", []))
         token_update = _accumulate_tokens(state, usage)
         floor = request.min_items_per_facet
+        mapped = len(resp.facets) if is_multi_facet(resp) else 1
+        facets = min(mapped, MAX_ITEMS_PER_RUN)
+        resp.facets = resp.facets[:MAX_ITEMS_PER_RUN]
         per_facet = items_per_facet(resp, request.item_count, floor)
         for facet in resp.facets:
             facet.target_item_count = per_facet
-        facets = len(resp.facets) if is_multi_facet(resp) else 1
-        warnings = _item_limit_warnings(request.item_count, floor, per_facet, facets)
+        warnings = _item_limit_warnings(request.item_count, floor, per_facet, mapped)
 
         return {
             "facet_mapping": resp,

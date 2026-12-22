@@ -55,6 +55,7 @@ def test_severity_missing_defaults_to_3():
     ("critical - no reviewer could accept this", 5), ("major: does not reflect the construct", 4), ("High", 4),
     (" 4.4 ", 4), ("not severe", 3), ("non-critical", 3), ("low-quality wording", 3), ("criticality: low", 3),
     ("severely misleading", 3), ("minority group bias", 3), ("highlights a minor issue", 3), ("less severe", 3), ("", 3),
+    ("5 (blocking)", 5), ("5: blocking", 5), ("5/5", 5), ("-2", 1), ("1e999", 5), ("9" * 400, 5), ("inf", 3),
 ])
 def test_severity_text_is_a_number_or_starts_with_a_known_word(text, expected):
     assert ReviewComment(type="content", issue="xxx", severity=text).severity == expected
@@ -80,4 +81,5 @@ def test_strict_reviewer_request_has_no_default_and_an_omitted_severity_is_3(sch
 def test_severity_clamps_out_of_range():
     """Out-of-range ints clamp to [1,5] instead of failing."""
     assert ReviewComment(type="content", issue="xxx", severity=7).severity == 5
+    assert ReviewComment(type="content", issue="xxx", severity=float("inf")).severity == 5
     assert ReviewComment(type="content", issue="xxx", severity=-2).severity == 1

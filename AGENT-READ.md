@@ -11,7 +11,7 @@ Read `README.md`, sections "Getting started" and "Local mode", for detail. This 
 
 1. Never print, log, copy or commit an API key. MAPIG reads keys from `.env` in the repo root, which git ignores. A key set in the system environment wins over `.env`.
 2. Do not open `.env` to read it. Use the **API & models** window, or ask the owner.
-3. Never start a paid run without the owner's approval. State the expected cost first. A paid run with 2 items in total cost about 0.36 USD on Sonnet 4.6 (December 2026). The item number in the form is per facet, so a construct with 4 facets makes 4 times as many items and costs more.
+3. Never start a paid run without the owner's approval. State the expected cost first. A paid run with 2 items in total cost about 0.36 USD on `claude-sonnet-4-6` (December 2026, earlier revision). The item number in the form is per facet, so a construct with 4 facets makes 4 times as many items and costs more.
 4. Do not commit or push unless the owner asks.
 
 ## What the computer needs
@@ -22,7 +22,7 @@ Read `README.md`, sections "Getting started" and "Local mode", for detail. This 
 | Node.js and npm | 20.9 or later | `node --version` |
 | git | any recent | `git --version` |
 | Ollama (local mode only) | recent | `ollama --version` |
-| GPU (local mode only) | Tested on an 8 GB laptop GPU with 96 GB RAM | |
+| GPU (local mode only) | An earlier revision was tested on an 8 GB laptop GPU with 96 GB RAM | |
 
 ## Get the code
 
@@ -79,13 +79,13 @@ npm run type-check                                            # website type che
 npx vitest run                                                # website tests
 ```
 
-On macOS and Linux, write `venv/bin/python` instead of `venv/Scripts/python`. All must pass before you report the install as working. Report the counts you saw.
+On macOS and Linux, write `venv/bin/python` instead of `venv/Scripts/python`. The website tests need Node.js 20.19 or later in version 20, 22.13 or later in version 22, or version 24 and above. All must pass before you report the install as working. Report the counts you saw.
 
 ## What a run looks like
 
-- Local mode: one run took about 7 minutes with `gemma4-e2b-mapig`, and about 35 minutes with a 12B model. The results panel shows no cost, because nothing is charged.
+- Local mode: one run of an earlier revision took about 7 minutes with `gemma4-e2b-mapig`, and about 35 minutes with a 12B model. The results panel shows no cost, because nothing is charged.
 - Paid mode: a run takes a few minutes. The results panel shows an **API Cost Breakdown**. Its total covers the writing, review and check calls, not the analytics calls.
-- Results stay only in the browser tab. Use **Download** above the items table (CSV, JSON or Markdown) before you close or reload. Only JSON keeps the cost figures.
+- The browser saves the last result and the inputs on this computer and shows them again after a reload. Starting another run deletes the saved result, so use **Download** above the items table (CSV, JSON or Markdown) first. Only JSON keeps the cost figures. On a shared computer, clear the site data of the browser at the end.
 
 ## Problems seen before
 

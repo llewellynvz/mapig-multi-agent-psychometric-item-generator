@@ -355,16 +355,14 @@ class ReviewComment(BaseModel):
             return 3
         if isinstance(v, bool):
             return 5 if v else 1
-        if isinstance(v, int):
-            return max(1, min(5, v))
-        if isinstance(v, float):
-            return max(1, min(5, int(round(v))))
         if isinstance(v, str):
-            try:
-                return max(1, min(5, int(round(float(v)))))
-            except ValueError:
+            number = re.match(r"\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)", v)
+            if not number:
                 first_word = re.search(r"\w+(?:-\w+)*", v.lower())
                 return _SEVERITY_WORD_MAP.get(first_word.group(), 3) if first_word else 3
+            v = float(number.group(1))
+        if isinstance(v, (int, float)):
+            return round(max(1, min(5, v)))
         return 3
 
 

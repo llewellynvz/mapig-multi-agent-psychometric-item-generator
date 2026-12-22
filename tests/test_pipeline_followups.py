@@ -259,7 +259,7 @@ def test_quality_gate_keeps_items_without_a_validation(monkeypatch):
     assert [it.validation_result is None for it in out["draft_items"]] == [False, False, True, False]
     assert out["draft_items"][3].validation_result.weighted_score == 6.0
     assert out["force_accepted_below_threshold"] is True
-    assert any("1 item(s) were not scored" in w for w in out["audit_warnings"])
+    assert any("1 item(s) have no validator score" in w for w in graph._closing_warnings({**state, **out}, out["draft_items"]))
 
 
 def test_gate_floor_matches_facet_names_ignoring_case_and_spaces():

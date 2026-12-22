@@ -1,6 +1,6 @@
 """Correlation estimation agent using embedding cosine similarity.
 
-Based on Hommel & Arslan (2024) methodology: sentence transformer embeddings
+Based on Hommel & Arslan (2025) methodology: sentence transformer embeddings
 with cosine similarity provide validated accuracy (r=.71 items, r=.89 scales,
 r=.86 reliability) for estimating inter-item correlations.
 
@@ -74,6 +74,8 @@ def active_embedding_model(requested: Optional[str] = None) -> str:
     model, so statistics must report the space they were computed in rather
     than the one that was asked for.
     """
+    if settings.APP_MODE == "mock":
+        return "mock"
     if settings.LOCAL_LLM_BASE_URL:
         return settings.LOCAL_EMBEDDING_MODEL
     deployment = _azure_embedding_deployment()

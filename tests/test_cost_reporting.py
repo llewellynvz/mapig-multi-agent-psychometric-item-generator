@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import socket
+import time
 from types import SimpleNamespace
 
 import anthropic
@@ -16,7 +17,7 @@ from backend import graph
 from backend.agents import expert_panel, llm_factory, llm_utils, persona_validator
 from backend.agents.llm_utils import TokenUsage, _extract_token_usage, add_usage, invoke_structured_with_usage
 from backend.pricing import call_cost
-from backend.schemas import DraftItem, UserRequest
+from backend.schemas import DraftItem, ReviewComment, UserRequest
 
 
 class Answer(BaseModel):
@@ -164,6 +165,29 @@ def test_local_mode_adds_no_cost(monkeypatch):
     assert out["cost_usd"] == {}
 
 
+def test_tokens_are_recorded_under_the_name_of_each_model():
+    state = {}
+    for usage in (_usage("gemma4-e2b-mapig", 100, 10), _usage("claude-opus-4-6", 5, 5), _usage("gemma4-e2b-mapig", 1, 1), _usage("fallback")):
+        state = {**state, **graph._accumulate_tokens(state, usage)}
+    assert state["tokens_by_model"] == {"gemma4-e2b-mapig": 112, "claude-opus-4-6": 10}
+
+
+@pytest.mark.parametrize("decision", ["accept", "revise"])
+def test_critic_call_reaches_the_audit(monkeypatch, decision):
+    monkeypatch.setattr(graph.settings, "APP_MODE", "openai")
+    monkeypatch.setattr(graph.settings, "LOCAL_LLM_BASE_URL", None)
+    monkeypatch.setattr(graph.settings, "RULE_BASED_CRITIC_ENABLED", False)
+    llm = _openai_model([_openai_reply(f'{{"decision": "{decision}", "reason": "The wording is clear."}}')])
+    monkeypatch.setattr(llm_factory, "get_chat_model_for_agent", lambda *args, **kwargs: llm)
+    comment = ReviewComment(type="content", issue="xxx", severity=2)
+
+    command = graph.critic_node({"user_request": _request(), "content_comments": [comment], "_start_time": time.time()})
+
+    assert command.goto == ("meta_editor_node" if decision == "revise" else "pfa_pruning_node")
+    assert command.update["tokens_by_model"] == {"anthropic/claude-opus-4.6": 1300}
+    assert command.update["cost_usd"]["opus"] == pytest.approx(0.0123)
+
+
 def test_add_usage_keeps_every_field_and_the_first_real_name():
     total = add_usage(TokenUsage(), _usage("gpt-5.4-mini", 10, 5, read=2, write=1, cost=0.1))
     total = add_usage(total, _usage("gpt-5.4-mini", 1, 1, cost=0.2))
@@ -262,3 +286,5 @@ def test_a_full_offline_run_reports_the_cost(monkeypatch):
     per_call = 100_000 * 3 / 1e6 + 20_000 * 15 / 1e6
     assert out["final_output"].audit.sonnet_cost == pytest.approx(len(writer_calls) * per_call)
     assert out["final_output"].audit.total_cost == out["final_output"].audit.sonnet_cost
+    assert out["final_output"].audit.model_info["tokens_by_model"] == {"claude-sonnet-4-6": len(writer_calls) * 120_000}
+    assert out["final_output"].audit.validation_model_used is None

@@ -71,6 +71,7 @@ from backend.agents.content_reviewer import review_content
 logger = logging.getLogger("lmaig")
 
 UNSCORED_ITEM_SCORE = 5.0
+VALIDATION_FAILED = "Validation failed: the validator gave no usable answer, so the items carry no real score. The scores shown are placeholders."
 
 
 def _cost_group(model_name: str) -> str:
@@ -92,8 +93,10 @@ def _accumulate_tokens(state: GraphState, usage: TokenUsage) -> dict:
         Dict with updated token counters and per-group cost in USD
     """
     group = _cost_group(usage.model_name.lower())
-    opus_tokens = state.get("opus_tokens_used", 0) + (usage.total_tokens if group == "opus" else 0)
     cost_usd = dict(state.get("cost_usd") or {})
+    tokens_by_model = dict(state.get("tokens_by_model") or {})
+    if usage.total_tokens:
+        tokens_by_model[usage.model_name] = tokens_by_model.get(usage.model_name, 0) + usage.total_tokens
 
     # Accumulate cache metrics
     cache_read = state.get("cache_read_tokens", 0) + getattr(usage, "cache_read_input_tokens", 0)
@@ -109,7 +112,7 @@ def _accumulate_tokens(state: GraphState, usage: TokenUsage) -> dict:
             cost_usd["saved"] = cost_usd.get("saved", 0.0) + priced[1]
 
     return {
-        "opus_tokens_used": opus_tokens,
+        "tokens_by_model": tokens_by_model,
         "cost_usd": cost_usd,
         "cache_read_tokens": cache_read,
         "cache_creation_tokens": cache_creation,
@@ -178,7 +181,8 @@ class GraphState(TypedDict, total=False):
     stop_reason: str
 
     # Cost tracking (accumulated during run)
-    opus_tokens_used: int
+    tokens_by_model: Dict[str, int]
+    validation_models: List[str]
     cost_usd: Dict[str, float]
     # Phase 10: Whether GPT-5.2 is enabled for analytics
     gpt52_analytics_enabled: bool
@@ -328,11 +332,9 @@ def init_run(state: GraphState) -> GraphState:
             "timestamp_utc": state.get("timestamp_utc") or _utc_now(),
             "run_id": state.get("run_id") or str(uuid.uuid4()),
             "_start_time": _time.time(),
-            "opus_tokens_used": 0,
-            "cost_usd": {},
+            **_accumulate_tokens({}, TokenUsage()),
+            "validation_models": [],
             "gpt52_analytics_enabled": state.get("user_request").use_gpt52_analytics if state.get("user_request") and hasattr(state.get("user_request"), "use_gpt52_analytics") else False,
-            "cache_read_tokens": 0,
-            "cache_creation_tokens": 0,
             # A reused X-Thread-ID restarts from START on top of the previous
             # run's checkpoint; clear results that a skipped node would
             # otherwise leak into this run (e.g. expert_revision_node applying
@@ -412,10 +414,10 @@ def _check_item_diversity(items: List[DraftItem]) -> None:
 
 
 def _item_limit_warnings(requested: int, floor: int, per_facet: int, facets: int) -> List[str]:
-    if facets * max(requested, per_facet) <= MAX_ITEMS_PER_RUN:
+    if facets * max(requested, floor) <= MAX_ITEMS_PER_RUN:
         return []
     total = per_facet * facets
-    floor_note = f" The minimum of {floor} per facet goes before the limit." if total > MAX_ITEMS_PER_RUN else ""
+    floor_note = f" The minimum of {floor} per facet could not be kept." if per_facet < floor else ""
     return [
         f"Requested: {requested} items per facet, facets: {facets}. A run is limited to "
         f"{MAX_ITEMS_PER_RUN} items, so each facet gets {per_facet} ({total} in total).{floor_note}"
@@ -440,7 +442,9 @@ def facet_mapper_node(state: GraphState) -> GraphState:
 
         return {
             "facet_mapping": resp,
-            "user_request": request.model_copy(update={"item_count": per_facet * facets}),
+            "user_request": request.model_copy(
+                update={"item_count": per_facet * facets, "min_items_per_facet": min(floor, per_facet)}
+            ),
             "audit_warnings": [*state.get("audit_warnings", []), *warnings],
             **token_update,
         }
@@ -604,27 +608,14 @@ def validation_node(state: GraphState) -> Command[Literal["regenerate_items_node
                 logger.error(f"VALIDATION error={e}. Force-accepting all items.")
                 break
 
+        token_update = {}
         if resp is None:
-            resp = ValidationResponse(validations=[
-                ItemValidation(
-                    item_index=i,
-                    item_text=item.item_text,
-                    dimension_scores=[
-                        DimensionScore(dimension="correspondence", reasoning="", score=7),
-                        DimensionScore(dimension="distinctiveness", reasoning="", score=7),
-                        DimensionScore(dimension="clarity", reasoning="", score=7),
-                        DimensionScore(dimension="specificity", reasoning="", score=7),
-                    ],
-                    weighted_score=7.0,
-                    accept=True,
-                    attempt=attempt,
-                )
-                for i, item in enumerate(draft_items)
-            ])
-            usage = TokenUsage(model_name="fallback")
+            resp, usage = ValidationResponse(validations=[]), TokenUsage()
+            token_update["audit_warnings"] = [*state.get("audit_warnings", []), VALIDATION_FAILED]
 
         # Accumulate token usage
-        token_update = _accumulate_tokens(state, usage)
+        token_update.update(_accumulate_tokens(state, usage))
+        token_update["validation_models"] = list(dict.fromkeys([*state.get("validation_models", []), usage.model_name]))
 
         # Store validation results and determine routing
         # item_index comes from the LLM: drop out-of-range and duplicate
@@ -636,25 +627,16 @@ def validation_node(state: GraphState) -> Command[Literal["regenerate_items_node
         unscored_count = sum(1 for i in range(len(draft_items)) if i not in scored)
 
         def _flag_unscored(update: dict) -> dict:
-            """Items the validator never scored reach the reviewers unchecked;
-            say so instead of passing them off as validated."""
+            """Items the validator never scored reach the reviewers unchecked."""
             if not unscored_count:
                 return update
-            warning = (
-                f"{unscored_count} item(s) were not scored by the validator and "
-                "passed the quality gate unchecked."
-            )
-            logger.warning("QUALITY_GATE_UNSCORED %s", warning)
-            return {
-                **update,
-                "force_accepted_below_threshold": True,
-                "audit_warnings": [*state.get("audit_warnings", []), warning],
-            }
+            logger.warning("QUALITY_GATE_UNSCORED %d item(s) passed the quality gate without a score", unscored_count)
+            return {**update, "force_accepted_below_threshold": True}
         max_attempts = 3
 
         if not failed:
             # All items passed
-            logger.info("Validation passed: all items scored >= 7.0")
+            logger.info("Validation passed: %d of %d items scored >= 7.0", len(validation_results), len(draft_items))
 
             # Phase 16: Persona-based ambiguity detection (lightweight, parallel signal)
             persona_resp: Optional[PersonaValidationResponse] = None
@@ -665,8 +647,7 @@ def validation_node(state: GraphState) -> Command[Literal["regenerate_items_node
                         state["user_request"],
                         draft_items,
                     )
-                    intermediate_state = {**state, **token_update}
-                    token_update = _accumulate_tokens(intermediate_state, persona_usage)
+                    token_update = {**token_update, **_accumulate_tokens({**state, **token_update}, persona_usage)}
                     if persona_resp.flagged_items:
                         logger.info(
                             "PERSONA_VALIDATOR flagged %d items for ambiguity",
@@ -941,7 +922,7 @@ def critic_node(state: GraphState) -> Command[Literal["meta_editor_node", "pfa_p
     model_provider = user_request.model_provider if user_request else "claude"
     use_chatgpt_critics = user_request.use_chatgpt_critics if user_request else False
 
-    decision, reason = critic_decide(
+    decision, reason, usage = critic_decide(
         linguistic_comments=state.get("linguistic_comments", []),
         bias_comments=state.get("bias_comments", []),
         content_comments=state.get("content_comments", []),
@@ -958,20 +939,14 @@ def critic_node(state: GraphState) -> Command[Literal["meta_editor_node", "pfa_p
         decision = "stop_max_iterations"
         reason += f" [Forced finalize: {rem_sec:.0f}s left]"
 
+    update: Dict[str, Any] = {"stop_reason": reason, **_accumulate_tokens(state, usage)}
     if decision == "revise":
-        return Command(
-            update={
-                "stop_reason": reason,
-                "iteration": state.get("iteration", 0) + 1,
-            },
-            goto="meta_editor_node",
-        )
+        return Command(update={**update, "iteration": state.get("iteration", 0) + 1}, goto="meta_editor_node")
 
     # accept / stop_max_iterations / needs_human → proceed to PFA pruning then
     # expert panel. A durable human-in-the-loop interrupt needs persistent
     # checkpointing (deferred), so needs_human is surfaced as an audit warning
     # instead of being silently treated as accept.
-    update: Dict[str, Any] = {"stop_reason": reason}
     if decision == "needs_human":
         existing_warnings = list(state.get("audit_warnings", []))
         existing_warnings.append(f"Critic flagged this item set for human review: {reason}")
@@ -1314,6 +1289,31 @@ def _facet_prune_floor(facet_mapping, floor: int) -> int:
     return max(floor, min(f.target_item_count for f in facet_mapping.facets))
 
 
+def _wanted_total(items: list, facet_mapping, item_count: int) -> int:
+    """Number of items to keep: extra items of one facet never make up for a short facet."""
+    counts = facet_quota_for(items, facet_mapping)
+    wanted = {f.facet_name: f.target_item_count for f in facet_mapping.facets} if counts else {}
+    if all(n <= wanted[name] for name, n in counts.items()):
+        return item_count
+    return sum(min(n, wanted[name]) for name, n in counts.items())
+
+
+def _trim_to_request(items: list, state: GraphState) -> list:
+    """Drop the lowest-scoring items above the requested number, for runs that skipped pruning."""
+    request, facet_mapping = state["user_request"], state.get("facet_mapping")
+    kept, dropped = _fallback_trim_to_target(
+        items,
+        _wanted_total(items, facet_mapping, request.item_count),
+        [],
+        _facet_prune_floor(facet_mapping, request.min_items_per_facet),
+        not is_multi_facet(facet_mapping),
+        facet_mapping,
+    )
+    if dropped:
+        logger.warning("FINALIZE_TRIM dropped %d item(s) above the requested number", len(dropped))
+    return kept
+
+
 def pfa_pruning_node(state: GraphState) -> GraphState:
     """Phase 14: Prune over-generated items via PFA, always emit a structural report.
 
@@ -1364,9 +1364,8 @@ def pfa_pruning_node(state: GraphState) -> GraphState:
                 f"{len(dedup_dropped)} near-duplicate item(s) removed; {len(pool)} "
                 f"distinct items remain of the {target} requested."
             )
-        update: dict = {}
-        if warnings:
-            update["audit_warnings"] = [*state.get("audit_warnings", []), *warnings]
+        update = {"audit_warnings": [*state.get("audit_warnings", []), *warnings]} if warnings else {}
+        target = _wanted_total(pool, facet_mapping, target)
 
         try:
             from backend.agents.pfa_estimator import run_pfa
@@ -1530,16 +1529,28 @@ def expert_revision_node(state: GraphState) -> GraphState:
             return {}
 
 
-def _closing_warnings(state: GraphState) -> List[str]:
-    warnings = []
-    unscored = sum(1 for it in state.get("draft_items", []) if it.validation_result is None)
-    if unscored:
+def _closing_warnings(state: GraphState, final_items: List[DraftItem]) -> List[str]:
+    request, mapping = state["user_request"], state.get("facet_mapping")
+    counts = facet_quota_for(final_items, mapping)
+    warnings = [
+        f"facet '{f.facet_name}' has {counts.get(f.facet_name, 0)} item(s) in the final set "
+        f"(requested: {f.target_item_count}, minimum: {request.min_items_per_facet})"
+        for f in (mapping.facets if is_multi_facet(mapping) else [])
+        if counts.get(f.facet_name, 0) < f.target_item_count
+    ]
+    if len(final_items) < request.item_count:
+        warnings.append(f"final set has {len(final_items)} item(s) for {request.item_count} requested")
+    unscored_texts = {it.item_text for it in state.get("draft_items", []) if it.validation_result is None}
+    unscored = sum(it.item_text in unscored_texts for it in final_items)
+    if unscored and VALIDATION_FAILED not in state.get("audit_warnings", []):
         warnings.append(
             f"{unscored} item(s) have no validator score: the validator skipped them or they were rewritten after validation."
         )
     unpriced = (state.get("cost_usd") or {}).get("unpriced")
     if unpriced:
         warnings.append(f"{unpriced} model call(s) have no known price, so the reported cost is a partial total.")
+    for warning in warnings:
+        logger.warning("FINALIZE_WARNING: %s", warning)
     return warnings
 
 
@@ -1579,8 +1590,9 @@ def finalize_node(state: GraphState) -> GraphState:
                     attempt=state.get("validation_attempt", 1),
                 )
             enriched_items.append(enriched_item)
+        enriched_items = _trim_to_request(enriched_items, state)
 
-        model_info = {"mode": settings.APP_MODE}
+        model_info = {"mode": settings.APP_MODE, "tokens_by_model": state.get("tokens_by_model") or {}}
         if settings.APP_MODE == "azure":
             model_info.update(
                 {
@@ -1590,7 +1602,6 @@ def finalize_node(state: GraphState) -> GraphState:
                 }
             )
 
-        opus_tokens = state.get("opus_tokens_used", 0)
         costs = state.get("cost_usd") or {}
         opus_cost = costs.get("opus", 0.0)
         sonnet_cost = costs.get("sonnet", 0.0)
@@ -1610,18 +1621,6 @@ def finalize_node(state: GraphState) -> GraphState:
         # Determine if smart validation was used
         from backend.agents.validator import _use_smart_validation
         smart_val_enabled = _use_smart_validation()
-        validation_model = None
-        if smart_val_enabled and state.get("validation_attempt", 1) == 1:
-            # First attempt with smart validation: used Sonnet (unless all items passed)
-            # Check if Opus was actually used by looking at token usage
-            if opus_tokens > 0:
-                validation_model = "opus"  # Fallback to Opus occurred
-            else:
-                validation_model = "sonnet"  # Sonnet was sufficient
-        elif state.get("validation_attempt", 1) > 1:
-            validation_model = "opus"  # Retries always use Opus
-        else:
-            validation_model = "opus"  # Smart validation disabled, always Opus
 
         # Update audit with validation metadata and cost tracking
         audit = AuditMetadata(
@@ -1640,12 +1639,12 @@ def finalize_node(state: GraphState) -> GraphState:
             chatgpt_cost=round(chatgpt_cost, 2) if chatgpt_cost > 0 else None,
             total_cost=round(total_cost, 2) if total_cost > 0 else None,
             smart_validation_used=smart_val_enabled,
-            validation_model_used=validation_model,
+            validation_model_used=", ".join(filter(None, state.get("validation_models", []))) or None,
             cache_read_tokens=cache_read if cache_read > 0 else None,
             cache_savings_usd=round(cache_savings, 4) if cache_savings > 0 else None,
             force_accepted_below_threshold=bool(state.get("force_accepted_below_threshold")),
             forced_scores=list(state.get("forced_scores", [])),
-            warnings=[*state.get("audit_warnings", []), *_closing_warnings(state)],
+            warnings=list(state.get("audit_warnings", [])),
         )
 
         # Phase 03.1: Extract review feedback from GraphState for complete metadata export
@@ -1714,24 +1713,17 @@ def finalize_node(state: GraphState) -> GraphState:
         # removes near-duplicates without facet bookkeeping, so a facet can
         # collapse below its identification floor (3 items → Heywood case).
         # Restore dropped items for under-populated facets and surface a warning.
-        dedup_warnings: List[str] = []
         if (
             settings.DEDUP_ENABLED
             and dedup_dropped
             and is_multi_facet(state.get("facet_mapping"))
         ):
             try:
-                _min_per_facet = int(getattr(user_request, "min_items_per_facet", 3) or 3)
-                deduped_items, dedup_dropped, dedup_warnings = _enforce_facet_floor(
-                    deduped_items, enriched_items, dedup_dropped, _min_per_facet,
+                deduped_items, dedup_dropped, _ = _enforce_facet_floor(
+                    deduped_items, enriched_items, dedup_dropped, user_request.min_items_per_facet,
                 )
-                for w in dedup_warnings:
-                    logger.warning("FINALIZE_FACET_FLOOR: %s", w)
             except Exception as e:  # noqa: BLE001
                 logger.warning("FINALIZE_FACET_FLOOR failed: %s", e)
-
-        if dedup_warnings:
-            audit.warnings = list(audit.warnings or []) + dedup_warnings
 
         if settings.DERIVATIVE_GUARD_ENABLED and settings.APP_MODE != "mock":
             try:
@@ -1752,21 +1744,8 @@ def finalize_node(state: GraphState) -> GraphState:
             except Exception as e:  # noqa: BLE001
                 logger.warning("FINALIZE_DERIVATIVE_GUARD failed: %s", type(e).__name__)
 
-        _floor = int(getattr(user_request, "min_items_per_facet", 3) or 3)
-        _mapping = state.get("facet_mapping")
-        _multi = is_multi_facet(_mapping)
-        _counts = facet_quota_for(deduped_items, _mapping) if _multi else {}
-        _warned = " ".join(audit.warnings or [])
-        _short = [
-            f"facet '{n}' has {_counts.get(n, 0)} item(s) in the final set (floor {_floor})"
-            for n in ([f.facet_name for f in _mapping.facets] if _multi else [])
-            if _counts.get(n, 0) < _floor and f"facet '{n}' has" not in _warned
-        ]
-        if len(deduped_items) < user_request.item_count:
-            _short.append(f"final set has {len(deduped_items)} item(s) for {user_request.item_count} requested")
-        for _msg in _short:
-            logger.warning("FINALIZE_SHORT_SCALE: %s", _msg)
-        audit.warnings = list(audit.warnings or []) + _short
+        earlier = [w for w in audit.warnings if not w.startswith("facet '")]
+        audit.warnings = earlier + _closing_warnings(state, deduped_items)
 
         if pfa_result_for_output is not None and (
             [ld.item_text for ld in pfa_result_for_output.loadings] != [it.item_text for it in deduped_items]
@@ -1789,6 +1768,8 @@ def finalize_node(state: GraphState) -> GraphState:
                 audit.warnings = list(audit.warnings or []) + [
                     f"pfa: recovery not re-scored on the final items ({e}), so no recovery is reported"
                 ]
+        if pfa_result_for_output and pfa_result_for_output.loadings:
+            audit.model_info["embedding_model"] = pfa_result_for_output.embedding_model
 
         out = FinalOutput(
             final_items=deduped_items,
@@ -1812,7 +1793,7 @@ def finalize_node(state: GraphState) -> GraphState:
 async def correlation_node(state: GraphState) -> GraphState:
     """Correlation analysis using embedding cosine similarity and McDonald's omega.
 
-    Uses Hommel & Arslan (2024) methodology: sentence-embedding cosine similarity
+    Uses Hommel & Arslan (2025) methodology: sentence-embedding cosine similarity
     to estimate pairwise correlations, then calculates McDonald's omega.
     """
     with step("correlation_node", state):
@@ -2146,7 +2127,7 @@ def cross_construct_node(state: GraphState) -> GraphState:
 
             # Build CrossConstructComparison
             if disc_method == "embedding":
-                disc_disclaimer = "Embedding-based cosine similarity (Hommel & Arslan, 2024)"
+                disc_disclaimer = "Embedding-based cosine similarity (Hommel & Arslan, 2025)"
             elif corr is None:
                 disc_disclaimer = "Not estimable — no fabricated value substituted"
             else:

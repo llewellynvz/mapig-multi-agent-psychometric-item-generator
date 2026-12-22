@@ -19,7 +19,8 @@ def main() -> None:
     if not key and target.exists():
         raise SystemExit(
             f"{target} exists but {KEY_NAME} is not set. A new key would lock out everyone who has the old one. "
-            f"Put the old key in {env_path()}, or delete the file first to start with a new key."
+            f"If the key is in {env_path()}, an empty {KEY_NAME} system variable hides it: remove that variable. "
+            f"Otherwise put the old key there, or delete the file first to start with a new key."
         )
     if not key:
         key = Fernet.generate_key().decode()

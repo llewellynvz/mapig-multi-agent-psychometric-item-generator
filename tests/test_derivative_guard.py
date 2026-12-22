@@ -99,7 +99,7 @@ def test_encrypting_uses_the_key_the_app_uses(shipping, monkeypatch):
 def test_encrypting_never_replaces_a_lost_key(shipping):
     encrypted_path(shipping).write_bytes(b"opened by a key that is not here")
 
-    with pytest.raises(SystemExit, match="PUBLISHED_LIBRARY_KEY"):
+    with pytest.raises(SystemExit, match="empty PUBLISHED_LIBRARY_KEY system variable hides"):
         encrypt_item_library.main()
 
     assert encrypted_path(shipping).read_bytes() == b"opened by a key that is not here"

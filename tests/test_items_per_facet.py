@@ -2,7 +2,7 @@ from backend import graph
 from backend.agents import facet_mapper, facet_utils
 from backend.agents.facet_utils import MAX_ITEMS_PER_RUN
 from backend.agents.llm_utils import TokenUsage
-from backend.schemas import FacetDefinition, FacetMapperResponse, UserRequest
+from backend.schemas import DraftItem, FacetDefinition, FacetMapperResponse, UserRequest
 
 
 def _request(n):
@@ -60,12 +60,33 @@ def test_the_run_limit_lowers_every_facet_evenly(monkeypatch):
     assert f"{share + 1} items per facet" in out["audit_warnings"][0] and f"each facet gets {share} " in out["audit_warnings"][0]
 
 
-def test_the_facet_floor_wins_over_the_run_limit(monkeypatch):
+def test_the_run_limit_wins_over_the_facet_floor(monkeypatch):
     facets = MAX_ITEMS_PER_RUN // 3 + 1
+    share = MAX_ITEMS_PER_RUN // facets
     out = _run_node(monkeypatch, (1,) * facets, 3)
 
-    assert out["user_request"].item_count == 3 * facets
-    assert "minimum of 3 per facet" in out["audit_warnings"][0]
+    assert (out["user_request"].item_count, out["user_request"].min_items_per_facet) == (share * facets, share)
+    assert "minimum of 3 per facet could not be kept" in out["audit_warnings"][0]
+
+    for name in ("DEDUP_ENABLED", "DERIVATIVE_GUARD_ENABLED", "PFA_ENABLED"):
+        monkeypatch.setattr(graph.settings, name, False)
+    items = [DraftItem(item_text=f"{f.facet_name} item {i}", construct_name="Burnout", rationale="Targets the facet.", facet_name=f.facet_name)
+             for f in out["facet_mapping"].facets for i in range(share)]
+    final = graph.finalize_node({**out, "draft_items": items, "evidence": []})["final_output"]
+    assert len(final.final_items) == share * facets
+    assert not any("facet '" in w for w in final.audit.warnings)
+
+
+def test_a_requested_single_factor_wins_over_the_mapper(monkeypatch):
+    monkeypatch.setattr(facet_mapper, "invoke_structured_with_usage", lambda *a, **k: (_mapper_reply((1, 1, 1)), TokenUsage()))
+    monkeypatch.setattr(facet_mapper.settings, "APP_MODE", "claude")
+    request = _request(5).model_copy(update={"is_unidimensional": True})
+
+    out = graph.facet_mapper_node({"user_request": request, "evidence": []})
+
+    assert out["user_request"].item_count == 5 and out["facet_mapping"].is_unidimensional
+    assert [(f.facet_name, f.target_item_count) for f in out["facet_mapping"].facets] == [("Burnout", 5)]
+    assert out["facet_mapping"].theoretical_basis == "Schaufeli et al. (2020)"
 
 
 def test_the_run_limit_holds_for_a_single_factor(monkeypatch):

@@ -5,7 +5,7 @@ from typing import List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.agents.llm_utils import invoke_structured
+from backend.agents.llm_utils import TokenUsage, invoke_structured_with_usage
 from backend.agents.prompt_loader import load_prompt
 from backend.schemas import IterationSnapshot, ReviewComment
 from backend.settings import settings
@@ -276,27 +276,27 @@ def decide(
     use_chatgpt_critics: bool = False,
     iteration_history: Optional[List[IterationSnapshot]] = None,
     cultural_group: Optional[str] = None,
-) -> Tuple[Decision, str]:
+) -> Tuple[Decision, str, TokenUsage]:
     """
     LLM-based critic with adaptive thresholds and rule-based optimization.
 
     Cost optimization: Uses deterministic logic for clear accept/reject cases,
     only invoking LLM for borderline decisions (severity = 3).
 
-    Returns: (decision, reason)
+    Returns: (decision, reason, token usage of the LLM call)
     """
 
     # Get adaptive thresholds
     thresholds = get_adaptive_thresholds(iteration, settings.MAX_ITERATIONS)
     threshold_ctx = _format_threshold_context(iteration, settings.MAX_ITERATIONS, thresholds['mode'])
 
-    def _log_and_return(decision: str, reason: str, path: str) -> Tuple[Decision, str]:
+    def _log_and_return(decision: str, reason: str, path: str, usage: Optional[TokenUsage] = None) -> Tuple[Decision, str, TokenUsage]:
         _emit_critic_decision(
             iteration=iteration, mode=thresholds['mode'],
             linguistic=linguistic_comments, bias=bias_comments, content=content_comments,
             thresholds=thresholds, decision=decision, reason=reason, path=path,
         )
-        return decision, reason  # type: ignore[return-value]
+        return decision, reason, usage or TokenUsage()  # type: ignore[return-value]
 
     # Hard stop is still enforced to prevent infinite looping.
     if iteration >= settings.MAX_ITERATIONS:
@@ -392,7 +392,7 @@ def decide(
     ]
 
     try:
-        resp = invoke_structured(
+        resp, usage = invoke_structured_with_usage(
             CriticResponse,
             messages,
             agent_name="critic",
@@ -401,7 +401,7 @@ def decide(
         )
         # Ensure threshold mode is in the reason
         reason_with_mode = f"{resp.reason} {threshold_ctx} [LLM-based]"
-        return _log_and_return(resp.decision, reason_with_mode, "llm")
+        return _log_and_return(resp.decision, reason_with_mode, "llm", usage)
     except Exception as e:
         # If the LLM misbehaves, fall back to deterministic logic so the system keeps running.
         logger.warning(

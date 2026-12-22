@@ -16,8 +16,8 @@ from backend.settings import settings
 logger = logging.getLogger("lmaig.item_writer")
 TOP_UP_ROUNDS = 2
 MIN_SECONDS_FOR_A_CALL = 60
-REVERSE_KEYING = re.compile(r"\brevers|\bnegative(?:ly)?[\s-]+(?:word|key|scor|cod|phras)")
-REFUSAL = re.compile(r"\b(?:no|not|don.?t|never|avoid|without|exclude|remove|fewer|less)\b")
+KEYED_TEXT = r"\b(?:item|statement|word|key|scor|cod|phras)"
+REVERSE_KEYING = re.compile(rf"(?:re|in)vers|\bnegativ[^.\n]*{KEYED_TEXT}|{KEYED_TEXT}[^.\n]*\bnegativ")
 
 
 def facet_quota_for(items: List[DraftItem], facet_mapping: FacetMapperResponse | None) -> Dict[str, int]:
@@ -126,17 +126,9 @@ def _unique_items(items: List[DraftItem]) -> List[DraftItem]:
     return unique
 
 
-def _wants_reverse_keying(request: UserRequest) -> bool:
-    """The last clause in the user's constraints and feedback that mentions reverse keying decides."""
-    wanted = False
-    for clause in re.split(r"[.;:,\n]", "\n".join([*request.constraints, request.human_feedback or ""]).casefold()):
-        if REVERSE_KEYING.search(clause):
-            wanted = not REFUSAL.search(clause)
-    return wanted
-
-
 def keep_positive_keying(items: List[DraftItem], request: UserRequest) -> None:
-    if _wants_reverse_keying(request):
+    """Reset the writer's reverse-keyed labels, unless the user mentions reverse keying in any sense."""
+    if REVERSE_KEYING.search("\n".join([*request.constraints, request.human_feedback or ""]).casefold()):
         return
     reset = [i for i, it in enumerate(items) if it.polarity == "-"]
     for i in reset:

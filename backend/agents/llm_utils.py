@@ -127,35 +127,13 @@ def truncate_review_comment_fields(data: dict) -> dict:
     return data
 
 
-def invoke_structured(
-    schema: Type[SchemaT],
-    messages: List[Message],
-    agent_name: Optional[str] = None,
-    model_provider: Optional[str] = None,
-    use_cache_control: bool = True,
-    use_chatgpt_critics: bool = False,
-) -> SchemaT:
-    """
-    Invoke the configured LLM and return validated structured output.
-
-    Works for:
-      - APP_MODE=openai
-      - APP_MODE=azure
-      - APP_MODE=claude
-
-    Args:
-        schema: Pydantic model class for response validation
-        messages: List of chat messages
-        agent_name: Optional agent identifier for smart allocation
-        model_provider: Optional provider override ("claude" or "openai")
-        use_cache_control: Enable prompt caching for system messages (default: True)
-        use_chatgpt_critics: Use ChatGPT for critic agents (cost comparison mode)
-
-    Returns:
-        Validated response instance of schema type
-    """
-    result, _ = invoke_structured_with_usage(schema, messages, agent_name, model_provider, use_cache_control, use_chatgpt_critics)
-    return result
+def chat_model_name(llm) -> str:
+    return (
+        getattr(llm, "model_name", None)
+        or getattr(llm, "model", None)
+        or getattr(llm, "deployment_name", None)
+        or "unknown"
+    )
 
 
 def invoke_structured_with_usage(
@@ -197,7 +175,7 @@ def invoke_structured_with_usage(
         Tuple of (validated response instance, token usage)
     """
     if settings.APP_MODE not in ("openai", "azure", "claude"):
-        raise RuntimeError("invoke_structured called in mock mode. Use the mock agents instead.")
+        raise RuntimeError("invoke_structured_with_usage called in mock mode. Use the mock agents instead.")
 
     # Use smart allocation if both parameters provided
     if agent_name and model_provider:
@@ -211,13 +189,7 @@ def invoke_structured_with_usage(
         from backend.agents.llm_factory import get_chat_model
         llm = get_chat_model()
 
-    # Determine model name for tracking
-    model_name = (
-        getattr(llm, "model_name", None)
-        or getattr(llm, "model", None)
-        or getattr(llm, "deployment_name", None)
-        or "unknown"
-    )
+    model_name = chat_model_name(llm)
 
     # Convert messages to LangChain format with optional cache_control
     # Only apply cache control for Claude models (Anthropic API)

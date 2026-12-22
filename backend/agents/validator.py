@@ -6,7 +6,7 @@ import time
 import warnings
 from typing import Dict, List, Optional, Tuple
 
-from backend.agents.llm_utils import TokenUsage, _extract_token_usage, strip_code_fence
+from backend.agents.llm_utils import TokenUsage, _extract_token_usage, chat_model_name, strip_code_fence
 from backend.agents.prompt_loader import load_prompt
 
 def _detect_identical_scores(validations: List[ItemValidation]) -> bool:
@@ -299,11 +299,9 @@ def validate_items(
             model = get_azure_test_chat_model(
                 settings.AZURE_FRONTIER_DEPLOYMENT, AZURE_CLIENT_TIMEOUT_SECONDS
             )
-            model_name = settings.AZURE_FRONTIER_DEPLOYMENT
         elif attempt >= 2:
             # Retry: Opus with higher temperature to force score differentiation.
             model = get_claude_chat_model(model=settings.VALIDATOR_MODEL, temperature=0.5)
-            model_name = settings.VALIDATOR_MODEL
             # Surface Sonnet → Opus transition explicitly in logs so we can
             # measure how often the smart_validation tier escalates.
             logger.info(
@@ -313,11 +311,10 @@ def validate_items(
         elif _use_smart_validation():
             # Smart validation: Sonnet for first attempt
             model = get_claude_chat_model(model=settings.CLAUDE_MAIN_MODEL)
-            model_name = settings.CLAUDE_MAIN_MODEL
         else:
             # Smart validation disabled: use default Opus
             model = get_claude_chat_model(model=settings.VALIDATOR_MODEL)
-            model_name = settings.VALIDATOR_MODEL
+        model_name = chat_model_name(model)
 
         logger.info(
             "VALIDATOR model_selected=%s attempt=%d smart_validation=%s items=%d",

@@ -6,11 +6,13 @@ import urllib.error
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from langchain_openai import ChatOpenAI
 
-from backend import main
+from backend import graph, main
 from backend.agents import correlation_estimator as ce
-from backend.agents import instrument_searcher, llm_factory as lf, openalex_search, web_surfer
-from backend.schemas import UserRequest
+from backend.agents import instrument_searcher, llm_factory as lf, openalex_search, persona_validator, web_surfer
+from backend.agents.llm_utils import TokenUsage
+from backend.schemas import DraftItem, PersonaValidationResponse, UserRequest
 from backend.settings import settings
 
 LOCAL = "http://localhost:11434/v1"
@@ -50,6 +52,39 @@ def test_local_option_routes_every_client_and_embedding_to_the_local_endpoint(lo
         kwargs, model, is_azure = ce._embedding_target(requested)
         assert (kwargs["base_url"], model, is_azure) == (LOCAL, settings.LOCAL_EMBEDDING_MODEL, False)
     assert ce.active_embedding_model() == settings.LOCAL_EMBEDDING_MODEL
+
+
+def test_mock_embeddings_are_not_labelled_with_a_real_model(monkeypatch):
+    monkeypatch.setattr(settings, "LOCAL_LLM_BASE_URL", None)
+    monkeypatch.setattr(settings, "APP_MODE", "mock")
+    assert ce.active_embedding_model("text-embedding-3-large") == "mock"
+
+
+def test_audit_names_the_model_that_validated_and_forgets_the_last_run(local_mode, monkeypatch):
+    item = DraftItem(item_text="I feel worn out after work.", construct_name="Burnout", rationale="Targets exhaustion.")
+    scored = {"item_index": 0, "item_text": item.item_text, "weighted_score": 8.0, "accept": True, "attempt": 1, "dimension_scores": [
+        {"dimension": d, "reasoning": "", "score": 8} for d in ("correspondence", "distinctiveness", "clarity", "specificity")]}
+    reply = {"id": "x", "object": "chat.completion", "created": 0, "model": "m", "usage": {"prompt_tokens": 100, "completion_tokens": 20, "total_tokens": 120},
+             "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": json.dumps({"validations": [scored]})}}]}
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=reply))
+    local = ChatOpenAI(model="gemma-local", api_key="local", base_url=LOCAL, http_client=httpx.Client(transport=transport))
+    monkeypatch.setattr(lf, "_local_chat_model", lambda *args: local)
+    monkeypatch.setattr(graph, "check_construct_definition_coherence", lambda request: None)
+    monkeypatch.setattr(settings, "PERSONA_VALIDATOR_ENABLED", True)
+    helper = TokenUsage(model_name="gemma-helper", input_tokens=10, output_tokens=5, total_tokens=15)
+    monkeypatch.setattr(persona_validator, "validate_with_personas", lambda request, items: (PersonaValidationResponse(), helper))
+    for name in ("DERIVATIVE_GUARD_ENABLED", "PFA_ENABLED"):
+        monkeypatch.setattr(settings, name, False)
+    state = {"user_request": _request(), "draft_items": [item], "tokens_by_model": {"last-run": 9}, "validation_models": ["last-run"]}
+
+    for node in (graph.init_run, lambda s: graph.validation_node(s).update):
+        state = {**state, **node(state)}
+    audit = graph.finalize_node(state)["final_output"].audit
+
+    assert audit.validation_model_used == "gemma-local"
+    assert audit.model_info["tokens_by_model"] == {"gemma-local": 120, "gemma-helper": 15}
+    retried = graph.finalize_node({**state, "validation_models": ["model-a", "", "model-b"]})["final_output"].audit
+    assert retried.validation_model_used == "model-a, model-b"
 
 
 def test_local_option_can_switch_off_thinking(local_mode, monkeypatch):

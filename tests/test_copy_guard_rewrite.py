@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend import graph
-from backend.agents import derivative_guard, pfa_estimator
+from backend.agents import derivative_guard, persona_validator, pfa_estimator, pfa_pruning, validator
 from backend.agents.llm_utils import TokenUsage
 from backend.schemas import (
     DraftItem,
@@ -107,7 +107,7 @@ def test_meta_editor_copy_is_rewritten_not_deleted(monkeypatch):
     assert COPY not in texts and "Fresh Dedication item" in texts
     assert [it.facet_name for it in out["draft_items"]] == [f for f in FACETS for _ in range(3)]
     assert calls == [{"Dedication": 1}]
-    assert out["opus_tokens_used"] == 115
+    assert out["tokens_by_model"] == {"claude-opus-4-6": 115}
 
 
 def test_writer_returning_too_few_leaves_copy_for_final_check(monkeypatch):
@@ -122,7 +122,7 @@ def test_writer_returning_too_few_leaves_copy_for_final_check(monkeypatch):
 
     final = graph.finalize_node(_state(items))["final_output"].final_items
     assert len(final) == 8 and COPY not in [it.item_text for it in final]
-    assert token_update["opus_tokens_used"] > 0
+    assert token_update["tokens_by_model"]["claude-opus-4-6"] > 0
 
 
 def test_finalize_rescores_pfa_on_shipped_items(monkeypatch):
@@ -145,6 +145,7 @@ def test_finalize_rescores_pfa_on_shipped_items(monkeypatch):
     assert seen == [[it.item_text for it in shipped]]
     assert out["final_output"].pfa_result is out["pfa_pruning_result"]
     assert [ld.item_text for ld in out["pfa_pruning_result"].loadings] == seen[0]
+    assert out["final_output"].audit.model_info["embedding_model"] == "test"
 
     seen.clear()
     unchanged = graph.finalize_node({**_state(shipped), "pfa_pruning_result": _pfa(shipped)})
@@ -242,6 +243,52 @@ def test_final_audit_counts_unscored_items_and_unpriced_calls(monkeypatch):
     assert any(w.startswith("1 item(s) have no validator score") for w in warnings)
     assert any("partial total" in w for w in warnings)
     assert not any("validator score" in w or "partial total" in w for w in clean)
+
+
+def test_unscored_items_are_reported_once_and_only_when_they_ship(monkeypatch):
+    _guard_on(monkeypatch)
+    monkeypatch.setattr(graph.settings, "PFA_ENABLED", False)
+    monkeypatch.setattr(graph.settings, "PERSONA_VALIDATOR_ENABLED", False)
+    items = _items()
+    items[3] = _item(COPY, "Dedication")
+    scores = [graph.ItemValidation(item_index=i, item_text=items[i].item_text, dimension_scores=[], weighted_score=8.0,
+                                   accept=True, attempt=1) for i in range(8) if i != 3]
+    monkeypatch.setattr(validator, "validate_items", lambda **kwargs: (graph.ValidationResponse(validations=scores), TokenUsage()))
+    state = _state(items)
+    state.update(graph.validation_node(state).update)
+
+    audit = graph.finalize_node(state)["final_output"].audit
+
+    assert [w.split(":")[0] for w in audit.warnings if "validator" in w] == ["1 item(s) have no validator score"]
+    assert audit.force_accepted_below_threshold is True
+
+
+@pytest.mark.parametrize("attempt", [1, 3])
+def test_a_validator_outage_is_reported_and_keeps_every_item(monkeypatch, attempt):
+    _guard_on(monkeypatch)
+    monkeypatch.setattr(graph.settings, "PFA_ENABLED", True)
+    monkeypatch.setattr(graph.settings, "PERSONA_VALIDATOR_ENABLED", True)
+
+    def outage(*args, **kwargs):
+        raise ConnectionError("no answer")
+
+    seen_by_personas = []
+    monkeypatch.setattr(validator, "validate_items", outage)
+    monkeypatch.setattr(pfa_estimator, "run_pfa", outage)
+    monkeypatch.setattr(pfa_pruning, "prune_items", outage)
+    monkeypatch.setattr(persona_validator, "validate_with_personas", lambda request, items: seen_by_personas.extend(items))
+    state = {**_state([_item(f"{f} original item {i}", f) for f in FACETS for i in range(4)]), "validation_attempt": attempt}
+
+    command = graph.validation_node(state)
+    state.update(command.update)
+    assert command.goto == "reviewers_fanout_node" and len(state["draft_items"]) == len(seen_by_personas) == 12
+    state.update(graph.pfa_pruning_node(state))
+    final = graph.finalize_node(state)["final_output"]
+
+    assert [it.facet_name for it in final.final_items] == [f for f in FACETS for _ in range(3)]
+    assert {(it.validation_result.weighted_score, it.validation_result.accept) for it in final.final_items} == {(graph.UNSCORED_ITEM_SCORE, False)}
+    assert ["failed" in w for w in final.audit.warnings if "validat" in w] == [True]
+    assert final.audit.force_accepted_below_threshold and final.audit.validation_model_used is None
 
 
 def test_guard_skipped_when_time_is_short(monkeypatch):

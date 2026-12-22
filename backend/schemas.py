@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, conint, field_validator
+from pydantic import BaseModel, ConfigDict, Field, conint, field_validator, model_validator
 
 
 class LogEvent(BaseModel):
@@ -68,7 +68,7 @@ class UserRequest(BaseModel):
             "3 is the just-identification floor for a single factor; below it a "
             "facet can collapse into a Heywood case. Enforced by the PFA pruner "
             "AND the post-dedup finalize guard. When it exceeds item_count, every "
-            "facet gets this number instead."
+            "facet gets this number instead, within the item limit of a run."
         ),
     )
 
@@ -312,7 +312,7 @@ _SEVERITY_WORD_MAP = [
 ]
 
 
-_NEGATED_WORD = re.compile(r"\b(?:not|non|no|never|isn.?t)[\s-]+(?:(?:an?|very|really|so|too|that)\s+)*\w+")
+_NEGATION = re.compile(r"\b(?:no|not|non|nor|never|without|hardly|barely|scarcely|less|least|(?:is|was|are|were|does)n.?t)\b")
 
 
 class ReviewComment(BaseModel):
@@ -331,14 +331,17 @@ class ReviewComment(BaseModel):
         max_length=500,  # raised from 210: reviewers exceeded the cap and crashed validation (string_too_long)
         description="What is wrong and why it matters. Maximum ~70 words.",
     )
-    severity: conint(ge=1, le=5) = Field(
-        default=3, description="1=nitpick, 3=needs revision, 5=blocking"
-    )
+    severity: conint(ge=1, le=5) = Field(..., description="1=nitpick, 3=needs revision, 5=blocking")
     suggested_edit: Optional[str] = Field(
         default=None,
         max_length=300,  # room for a full replacement item (~40 words)
         description="Proposed replacement text, max 40 words. None for global/facet-level comments.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _severity_may_be_omitted(cls, data):
+        return {"severity": None, **data} if isinstance(data, dict) else data
 
     @field_validator("severity", mode="before")
     @classmethod
@@ -360,14 +363,13 @@ class ReviewComment(BaseModel):
         if isinstance(v, float):
             return max(1, min(5, int(round(v))))
         if isinstance(v, str):
-            s = v.strip().lower()
+            s = v.strip().lower().replace("_", " ")
             try:
                 return max(1, min(5, int(round(float(s)))))
             except (ValueError, TypeError):
                 pass
-            stated = _NEGATED_WORD.sub(" ", s)
             for word, val in _SEVERITY_WORD_MAP:
-                if re.search(rf"\b{word}\b", stated):
+                if re.search(rf"\b{word}", s) and not _NEGATION.search(s):
                     return val
         return 3
 
@@ -479,7 +481,7 @@ class CorrelationMatrix(BaseModel):
         le=1.0,
         description=(
             "Standardized Cronbach's alpha formula applied to the semantic-similarity matrix "
-            "('pseudo-alpha', a pre-data estimate; Hommel & Arslan 2024 framing). NOT McDonald's "
+            "('pseudo-alpha', a pre-data estimate; Hommel & Arslan 2025 framing). NOT McDonald's "
             "omega and NOT respondent-based reliability. None = not estimable; negative values are "
             "reported as-is (degenerate item set)."
         ),
@@ -488,7 +490,7 @@ class CorrelationMatrix(BaseModel):
     internal_consistency_flag: str = Field(..., description="optimal_range/too_low/too_high/calculation_failed based on mean semantic similarity")
     guidance: Optional[str] = Field(default=None, description="Actionable guidance based on internal_consistency_flag")
     redundancy_flags: Optional[List[str]] = Field(default=None, description="Warnings for item pairs with cosine similarity > 0.75, suggesting redundancy")
-    disclaimer: str = Field(default="Similarities computed via sentence-embedding cosine similarity, treated as pseudo-correlations (Hommel & Arslan, 2024). Pre-data estimates; not a substitute for empirical validation.", description="Standard disclaimer for embedding-based estimates")
+    disclaimer: str = Field(default="Similarities computed via sentence-embedding cosine similarity, treated as pseudo-correlations (Hommel & Arslan, 2025). Pre-data estimates; not a substitute for empirical validation.", description="Standard disclaimer for embedding-based estimates")
     embedding_model: Optional[str] = Field(default=None, description="Embedding model that produced the similarity matrix (auditability)")
 
 
@@ -606,7 +608,7 @@ class AuditMetadata(BaseModel):
 
     # Smart validation tracking (Strategy C)
     smart_validation_used: Optional[bool] = Field(default=None, description="Whether smart validation (Sonnet→Opus) was used")
-    validation_model_used: Optional[str] = Field(default=None, description="Model used for validation (sonnet/opus)")
+    validation_model_used: Optional[str] = Field(default=None, description="Names of the models that scored the items, comma-separated")
 
     # Phase 10: GPT-5.2 cost tracking
     gpt52_reasoning_cost: Optional[float] = Field(default=None, description="No longer set; kept so older audit files still load")

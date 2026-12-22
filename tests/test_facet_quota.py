@@ -198,22 +198,29 @@ def test_top_up_stops_when_too_little_time_is_left(monkeypatch):
     assert len(calls) == 1 and len(resp.items) == 1
 
 
-@pytest.mark.parametrize("constraints, feedback, kept", [
-    (["Include reverse-keyed items"], None, True),
-    ([], "Please add two negatively worded items.", True),
-    ([], "Make some items reverse-scored.", True),
-    (["Reverse-worded items: 2"], None, True),
-    (["No reverse-scored items"], None, False),
-    (["Do not use negatively worded items"], None, False),
-    (["Include reverse-keyed items"], "Avoid reverse-keyed items this time", False),
-    (["No jargon. Include reverse-keyed items"], None, True),
-    (["Positively keyed only"], "The tone is too negative.", False),
-    ([], None, False),
+@pytest.mark.parametrize("said, kept", [
+    ("Include reverse-keyed items", True),
+    ("Make some items reverse-scored.", True),
+    ("Include 3 reverse-keyed items without negations", True),
+    ("no more than 3 reverse-keyed items", True),
+    ("Do not forget 2 reverse-keyed items", True),
+    ("Drop the reverse-keyed items", True),
+    ("Please add two negatively worded items.", True),
+    ("Some items should be worded negatively", True),
+    ("Include two negative items", True),
+    ("Keep it short. A few negatively phrased ones", True),
+    ("reverse-coded", True),
+    ("Some unreversed items", True),
+    ("Use inversely keyed statements", True),
+    ("Positively keyed only", False),
+    ("The tone is too negative.", False),
+    ("", False),
 ])
-def test_reverse_labels_follow_what_the_user_asked_for(monkeypatch, constraints, feedback, kept):
+@pytest.mark.parametrize("place", ["constraints", "human_feedback"])
+def test_writer_labels_stay_once_reverse_keying_is_mentioned(monkeypatch, place, said, kept):
     reply = _item("P0", "Personal").model_copy(update={"polarity": "-"})
     monkeypatch.setattr(graph, "write_items", lambda *args, **kwargs: (ItemWriterResponse(items=[reply]), TokenUsage()))
-    request = _request(9).model_copy(update={"constraints": constraints, "human_feedback": feedback})
+    request = _request(9).model_copy(update={place: [said] if place == "constraints" else said})
 
     out = graph.item_writer_node({"user_request": request, "facet_mapping": _mapping()})
 
@@ -310,7 +317,7 @@ def test_fallback_after_pruning_uses_each_item_own_validation_score(monkeypatch)
     monkeypatch.setattr(graph.settings, "PFA_ENABLED", True)
     monkeypatch.setattr(pfa_pruning, "prune_items", lambda items, **kw: (items[1:], [0], None))
     scores = [SimpleNamespace(item_index=i, weighted_score=1.0 if i in (4, 8) else 9.0) for i in range(12)]
-    state = {"draft_items": items, "user_request": _request(10), "facet_mapping": _mapping(), "validation_results": scores}
+    state = {"draft_items": items, "user_request": _request(10), "facet_mapping": _mapping((4, 3, 3)), "validation_results": scores}
 
     out = graph.pfa_pruning_node(state)
 
@@ -329,6 +336,28 @@ def test_pruning_floor_matches_facet_names_ignoring_case_and_spaces(monkeypatch)
     kept, dropped, _ = pfa_pruning.prune_items(items, _mapping(), target_count=9, min_per_facet=3)
 
     assert dropped == [1] and len(kept) == 9
+
+
+@pytest.mark.parametrize("pruning", [True, False])
+def test_a_short_facet_is_not_made_up_from_another_facet(monkeypatch, pruning):
+    items = [_item(f"{f}{i}", f) for f, n in zip(FACETS, (7, 3, 5)) for i in range(n)]
+    monkeypatch.setattr(graph.settings, "PFA_ENABLED", pruning)
+    monkeypatch.setattr(graph.settings, "DEDUP_ENABLED", False)
+    monkeypatch.setattr(pfa_pruning, "_uva_redundancy_scores", lambda items: {})
+    monkeypatch.setattr(pfa_pruning, "run_pfa", lambda items, **kw: SimpleNamespace(
+        fit_verdict=None, factor_recovery_rate=None, rmsr=None,
+        loadings=[SimpleNamespace(item_index=i, primary_loading=i / 100, is_well_loaded=True, facet_name=it.facet_name)
+                  for i, it in enumerate(items)]))
+    state = {"draft_items": items, "user_request": _request(15), "facet_mapping": _mapping((5, 5, 5)), "evidence": [],
+             "audit_warnings": ["facet 'Work' has 1 item(s) after dedup (floor 3); 2 recoverable"]}
+
+    state.update(graph.pfa_pruning_node(state))
+    kept = [it.item_text for it in state["draft_items"]]
+    final = graph.finalize_node({**state, "pfa_pruning_result": None})["final_output"]
+
+    assert kept == [it.item_text for it in (items[2:] if pruning else items)]
+    assert item_writer.facet_quota_for(final.final_items, _mapping()) == {"Personal": 5, "Work": 3, "Client": 5}
+    assert [w for w in final.audit.warnings if "facet '" in w] == ["facet 'Work' has 3 item(s) in the final set (requested: 5, minimum: 3)"]
 
 
 def test_single_facet_regeneration_is_not_topped_up(monkeypatch):

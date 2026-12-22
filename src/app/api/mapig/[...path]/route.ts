@@ -26,9 +26,16 @@ function backendBaseUrl(): string {
 
 const ALLOWED_PATH = /^(healthz|v1\/(generate-items|generate-items-stream|run-evaluation|performance-summary|runs\/[^/]+\/status))$/;
 
-function isFromAnotherSite(request: Request): boolean {
+const LOCAL_HOST = /^(localhost|\d{1,3}(\.\d{1,3}){3}|\[[0-9a-f:.]+\])(:\d+)?$/;
+
+const withoutScheme = (origin: string) => origin.replace(/^https?:\/\//, "");
+
+function isFromTrustedPage(request: Request): boolean {
+  const host = request.headers.get("host") ?? "";
   const origin = request.headers.get("origin");
-  return origin !== null && origin.replace(/^https?:\/\//, "") !== request.headers.get("host");
+  const listed = (process.env.CORS_ORIGINS ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
+  const hostIsTrusted = Boolean(process.env.VERCEL) || LOCAL_HOST.test(host) || listed.map(withoutScheme).includes(host);
+  return hostIsTrusted && (origin === null || withoutScheme(origin) === host || listed.includes(origin));
 }
 
 function jsonError(status: number, detail: string): Response {
@@ -42,8 +49,8 @@ async function proxy(request: Request, context: RouteContext): Promise<Response>
   if (!ALLOWED_PATH.test(upstreamPath)) {
     return jsonError(404, "Not found");
   }
-  if (isFromAnotherSite(request)) {
-    return jsonError(403, "MAPIG only accepts requests from its own page.");
+  if (!isFromTrustedPage(request)) {
+    return jsonError(403, "MAPIG only accepts requests from its own page. If this is its page, add the address to CORS_ORIGINS and restart.");
   }
 
   const { search } = new URL(request.url);

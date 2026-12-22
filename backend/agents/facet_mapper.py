@@ -19,6 +19,15 @@ from backend.settings import settings
 logger = logging.getLogger("lmaig.facet_mapper")
 
 
+def _single_facet(request: UserRequest) -> FacetDefinition:
+    return FacetDefinition(
+        facet_name=request.construct_name,
+        facet_description=request.construct_definition or f"Core dimension of {request.construct_name}",
+        exclusions="Not related constructs or sub-constructs",
+        target_item_count=request.item_count,
+    )
+
+
 def map_facets(
     request: UserRequest,
     evidence: List[EvidenceChunk],
@@ -43,14 +52,7 @@ def map_facets(
         # Return a single-facet unidimensional mapping covering all requested items
         return FacetMapperResponse(
             is_unidimensional=True,
-            facets=[
-                FacetDefinition(
-                    facet_name=request.construct_name,
-                    facet_description=request.construct_definition or f"Core dimension of {request.construct_name}",
-                    exclusions="Not related constructs or sub-constructs",
-                    target_item_count=request.item_count,
-                )
-            ],
+            facets=[_single_facet(request)],
             theoretical_basis=f"Mock facet mapping for {request.construct_name}",
         ), TokenUsage()
 
@@ -76,6 +78,9 @@ def map_facets(
         agent_name="facet_mapper",
         model_provider=request.model_provider,
     )
+    if request.is_unidimensional and len(resp.facets) > 1:
+        logger.warning("FACET_MAPPER_SINGLE_FACTOR requested: %d mapped facets replaced by one", len(resp.facets))
+        resp = resp.model_copy(update={"is_unidimensional": True, "facets": [_single_facet(request)]})
 
     logger.info(
         "FACET_MAPPER done construct=%s facets=%d unidimensional=%s names=%s basis=%s",

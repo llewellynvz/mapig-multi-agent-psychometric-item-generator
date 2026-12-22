@@ -83,6 +83,8 @@ async def run_one(graph, c):
 
 
 async def main():
+    if OUT.exists():
+        sys.exit(f"{OUT} holds saved results. Move it away before a new run.")
     checkpointer = create_checkpointer()
     graph = build_graph(checkpointer=checkpointer)
     await run_one(graph, BURNOUT)

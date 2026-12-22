@@ -6,7 +6,7 @@ Outputs:
   pilot/forms/<construct>.csv  — rating grid for data collection
   pilot/key.csv                — SECRET source key (never shown to raters)
 """
-import json, csv, os, random
+import json, csv, os, random, sys
 from pathlib import Path
 
 TIER3 = Path(__file__).resolve().parent
@@ -130,4 +130,7 @@ def main():
 
 
 if __name__ == "__main__":
+    saved = [*TIER3.glob("pilot/forms/*"), *TIER3.glob("pilot/key.csv")]
+    if saved:
+        sys.exit(f"{saved[0]} already exists. Move the rating forms and key.csv away before a new run.")
     main()

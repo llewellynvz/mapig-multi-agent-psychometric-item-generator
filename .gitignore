@@ -34,6 +34,7 @@ REVIEW.md
 .planning/
 _archived/
 desktop/
+/tests-e2e/
 
 # Dependencies
 /node_modules

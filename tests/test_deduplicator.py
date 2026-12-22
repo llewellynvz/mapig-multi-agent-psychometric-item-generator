@@ -2,7 +2,9 @@
 
 import numpy as np
 
+from backend import graph
 from backend.agents import deduplicator
+from backend.analytics import similarity_calculator
 from backend.schemas import DraftItem
 
 
@@ -38,6 +40,7 @@ def test_near_duplicate_cosine_dedup(monkeypatch):
     """Items 0 and 1 are near-identical; item 1 must be dropped at threshold 0.85."""
     import backend.agents.correlation_estimator as ce
 
+    monkeypatch.setattr(deduplicator.settings, "APP_MODE", "claude")
     vecs = {
         "I feel energised when I work": [1.0, 0.0],
         "I feel energised while I work": [0.99, 0.01],
@@ -65,9 +68,40 @@ def test_near_duplicate_cosine_dedup(monkeypatch):
     assert len(kept) == 2
 
 
+def test_plagiarism_check_uses_the_shared_embedding_call(monkeypatch):
+    calls = []
+
+    def fake_embed(texts, model=None):
+        calls.append((texts, model))
+        return np.array([[1.0, 0.0], [0.0, 1.0], [1.0, 0.0]])
+
+    monkeypatch.setattr(similarity_calculator.settings, "APP_MODE", "claude")
+    monkeypatch.setattr(similarity_calculator, "embed_items_sync", fake_embed)
+
+    flagged = similarity_calculator.PlagiarismDetector(0.75).detect_plagiarism(["one", "two"], ["published"], "Invented scale")
+
+    assert list(flagged) == [0] and calls == [(["one", "two", "published"], "text-embedding-3-small")]
+
+
+def test_diversity_check_warns_about_near_identical_items(monkeypatch, caplog):
+    monkeypatch.setattr(graph, "embed_items_sync", lambda texts: np.ones((len(texts), 2)))
+
+    graph._check_item_diversity([_item(f"item number {i}") for i in range(3)])
+
+    assert "ITEM_HOMOGENEITY_WARNING" in caplog.text
+
+
+def test_mock_mode_drops_only_exact_repeats(monkeypatch):
+    monkeypatch.setattr(deduplicator.settings, "APP_MODE", "mock")
+    items = [_item(f"I feel a sense of belonging at my workplace. (Item {i})") for i in (1, 2, 2, 3)]
+
+    assert deduplicator.deduplicate_items(items)[1] == [2]
+
+
 def test_distinct_items_kept(monkeypatch):
     import backend.agents.correlation_estimator as ce
 
+    monkeypatch.setattr(deduplicator.settings, "APP_MODE", "claude")
     vecs = {
         "first item": [1.0, 0.0],
         "second item": [0.0, 1.0],

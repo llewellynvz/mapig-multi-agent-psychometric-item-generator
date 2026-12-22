@@ -2,11 +2,13 @@
 
 import asyncio
 import time
+from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend import graph, main
-from backend.schemas import DraftItem, UserRequest
+from backend.schemas import DraftItem, FacetDefinition, FacetMapperResponse, UserRequest
 
 
 def _item(text: str) -> DraftItem:
@@ -59,6 +61,28 @@ def test_pruning_dedups_pool_first_and_reports_original_indices(monkeypatch):
     assert out["pfa_dropped_indices"] == [0, 1, 3]
 
 
+@pytest.mark.parametrize("pruning_fails", [False, True])
+def test_trim_after_dedup_drops_the_lowest_scored_item(monkeypatch, pruning_fails):
+    items = [_item(f"distinct item {i}") for i in range(6)]
+    monkeypatch.setattr(
+        "backend.agents.deduplicator.deduplicate_items",
+        lambda its, threshold: ([it for i, it in enumerate(its) if i != 1], [1]),
+    )
+
+    def fake_prune(pool, **kwargs):
+        if pruning_fails:
+            raise RuntimeError("no loadings")
+        return pool[1:], [0], None
+
+    monkeypatch.setattr("backend.agents.pfa_pruning.prune_items", fake_prune)
+    scores = [SimpleNamespace(item_index=i, weighted_score=1.0 if i == 3 else 9.0) for i in range(6)]
+
+    out = graph.pfa_pruning_node({**_state(items, item_count=3), "validation_results": scores})
+
+    assert [it.item_text for it in out["draft_items"]] == [f"distinct item {i}" for i in (2, 4, 5)]
+    assert out["pfa_dropped_indices"] == [0, 1, 3]
+
+
 def test_pruning_warns_when_dedup_leaves_fewer_than_requested(monkeypatch):
     items = [_item(f"distinct item {i}") for i in range(4)]
     monkeypatch.setattr(
@@ -71,6 +95,14 @@ def test_pruning_warns_when_dedup_leaves_fewer_than_requested(monkeypatch):
 
     assert len(out["draft_items"]) == 2
     assert any("2 distinct items remain of the 3 requested" in w for w in out["audit_warnings"])
+
+
+def test_a_short_draft_without_duplicates_is_not_reported_as_deduplicated(monkeypatch):
+    monkeypatch.setattr("backend.agents.pfa_estimator.run_pfa", lambda its, facet_mapping: None)
+
+    out = graph.pfa_pruning_node(_state([_item("distinct item 0"), _item("distinct item 1")], item_count=3))
+
+    assert len(out["draft_items"]) == 2 and "audit_warnings" not in out
 
 
 def test_discard_checkpoints_deletes_thread(monkeypatch):
@@ -89,8 +121,9 @@ def test_discard_checkpoints_deletes_thread(monkeypatch):
 
 def test_stream_reports_capacity_instead_of_queueing(monkeypatch):
     monkeypatch.setattr(main.settings, "APP_MODE", "mock")
-    monkeypatch.setattr(main, "_reject_if_at_capacity", lambda: None)
+    monkeypatch.setattr(main, "_reject_if_unavailable", lambda: None)
     monkeypatch.setattr(main, "_GENERATION_SLOTS", asyncio.Semaphore(0))
+    monkeypatch.setattr(main, "_MAX_RUNS", 1)
     body = {
         "construct_name": "Trait",
         "construct_definition": "A single test trait for the pipeline.",
@@ -102,7 +135,16 @@ def test_stream_reports_capacity_instead_of_queueing(monkeypatch):
         resp = client.post("/v1/generate-items-stream", json=body)
 
     assert resp.status_code == 200
-    assert "Generation capacity reached" in resp.text
+    assert "Generation capacity reached (1 concurrent runs)" in resp.text
+
+
+def test_a_run_is_not_stale_within_the_pipeline_budget(monkeypatch):
+    monkeypatch.setattr(main.settings, "PIPELINE_TIME_BUDGET_SECS", 14_400)
+    started = main._dt.datetime.now(tz=main._dt.timezone.utc) - main._dt.timedelta(hours=4)
+
+    assert main._is_live({"status": "running", "updated_at": started.isoformat()})
+    monkeypatch.setattr(main.settings, "PIPELINE_TIME_BUDGET_SECS", 1800)
+    assert not main._is_live({"status": "running", "updated_at": started.isoformat()})
 
 
 def test_embedding_cache_fetches_each_text_once(monkeypatch):
@@ -128,6 +170,7 @@ def test_embedding_cache_fetches_each_text_once(monkeypatch):
         def __exit__(self, *exc):
             return False
 
+    monkeypatch.setattr(ce.settings, "APP_MODE", "openai")
     monkeypatch.setattr(ce.settings, "OPENAI_API_KEY", "test-key")
     monkeypatch.setattr(ce, "OpenAI", _Client)
 
@@ -224,7 +267,22 @@ def test_quality_gate_keeps_items_without_a_validation(monkeypatch):
     assert [it.validation_result is None for it in out["draft_items"]] == [False, False, True, False]
     assert out["draft_items"][3].validation_result.weighted_score == 6.0
     assert out["force_accepted_below_threshold"] is True
-    assert any("1 item(s) were not scored" in w for w in out["audit_warnings"])
+    assert any("1 item(s) have no validator score" in w for w in graph._closing_warnings({**state, **out}, out["draft_items"]))
+
+
+def test_gate_floor_matches_facet_names_ignoring_case_and_spaces():
+    facets = [
+        FacetDefinition(facet_name=name, facet_description="A test facet.", exclusions="The other facet.", target_item_count=1)
+        for name in ("First", "Second")
+    ]
+    mapping = FacetMapperResponse(is_unidimensional=False, facets=facets, theoretical_basis="Test structure")
+    names = [" second ", "First", "First", "second"]
+    items = [_item(f"distinct item {i}").model_copy(update={"facet_name": n}) for i, n in enumerate(names)]
+    scores = [SimpleNamespace(item_index=i, weighted_score=s) for i, s in enumerate((4.0, 8.0, 8.0, 3.0))]
+
+    kept = graph._restore_facet_floor_at_gate(scores, scores[1:3], items, 1, mapping)
+
+    assert [v.item_index for v in kept] == [0, 1, 2]
 
 
 def _validation(idx, text):

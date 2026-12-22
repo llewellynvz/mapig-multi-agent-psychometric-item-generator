@@ -1,6 +1,6 @@
 """Correlation estimation agent using embedding cosine similarity.
 
-Based on Hommel & Arslan (2024) methodology: sentence transformer embeddings
+Based on Hommel & Arslan (2025) methodology: sentence transformer embeddings
 with cosine similarity provide validated accuracy (r=.71 items, r=.89 scales,
 r=.86 reliability) for estimating inter-item correlations.
 
@@ -9,6 +9,7 @@ the existing OPENAI_API_KEY. All similarity surfaces share this model so
 adjacent statistics come from the same embedding space.
 """
 
+import hashlib
 import logging
 import threading
 from collections import OrderedDict
@@ -24,10 +25,37 @@ logger = logging.getLogger("lmaig")
 
 EMBEDDING_MODEL = settings.EMBEDDING_MODEL
 
+_MOCK_EMBED_DIM = 512
+
+
+def _mock_embed_texts(texts: List[str]) -> np.ndarray:
+    """Deterministic feature-hashed embeddings for mock mode (no API call).
+
+    Hashes word tokens and character 3/4-grams into a fixed 512-d vector, so
+    lexically similar items land on similar vectors. Deterministic and key-free
+    — used only when APP_MODE=mock so the full UI renders without credentials.
+    """
+    vecs = np.zeros((len(texts), _MOCK_EMBED_DIM), dtype=np.float32)
+    for i, text in enumerate(texts):
+        t = text.lower()
+        for w in t.split():
+            h = hashlib.md5(("w:" + w).encode("utf-8")).digest()
+            idx = int.from_bytes(h[:4], "little") % _MOCK_EMBED_DIM
+            vecs[i, idx] += 1.0 if h[4] & 1 else -1.0
+        for n in (3, 4):
+            for j in range(len(t) - n + 1):
+                gram = t[j : j + n]
+                h = hashlib.md5(("c%d:%s" % (n, gram)).encode("utf-8")).digest()
+                idx = int.from_bytes(h[:4], "little") % _MOCK_EMBED_DIM
+                vecs[i, idx] += 1.0 if h[4] & 1 else -1.0
+    norms = np.linalg.norm(vecs, axis=1, keepdims=True)
+    norms = np.where(norms == 0, 1.0, norms)
+    return vecs / norms
+
 
 class EmbeddingsUnavailable(RuntimeError):
-    """No embedding credentials are configured (e.g. APP_MODE=mock without an
-    OPENAI_API_KEY). Raised before any client is built so callers can degrade
+    """No embedding credentials are configured (outside mock and local mode,
+    which need none). Raised before any client is built so callers can degrade
     quietly instead of logging an SDK traceback."""
 
 
@@ -46,6 +74,10 @@ def active_embedding_model(requested: Optional[str] = None) -> str:
     model, so statistics must report the space they were computed in rather
     than the one that was asked for.
     """
+    if settings.APP_MODE == "mock":
+        return "mock"
+    if settings.LOCAL_LLM_BASE_URL:
+        return settings.LOCAL_EMBEDDING_MODEL
     deployment = _azure_embedding_deployment()
     if deployment:  # TEMPORARY — remove with the Azure evaluation switch
         return f"azure/{deployment}"
@@ -57,6 +89,8 @@ def _embedding_target(model: Optional[str]) -> tuple:
 
     Raises EmbeddingsUnavailable when no embedding credentials are configured.
     """
+    if settings.LOCAL_LLM_BASE_URL:
+        return {"api_key": "local", "base_url": settings.LOCAL_LLM_BASE_URL}, settings.LOCAL_EMBEDDING_MODEL, False
     deployment = _azure_embedding_deployment()
     if deployment:  # TEMPORARY — remove with the Azure evaluation switch
         return (
@@ -84,6 +118,10 @@ def _embedding_target(model: Optional[str]) -> tuple:
 # Embedding calls are small; don't inherit the SDK's 600s default timeout.
 _EMBED_TIMEOUT_SECONDS = 30.0
 _EMBED_MAX_RETRIES = 2
+
+
+def _embed_timeout() -> float:
+    return settings.LOCAL_LLM_TIMEOUT if settings.LOCAL_LLM_BASE_URL else _EMBED_TIMEOUT_SECONDS
 
 
 # One run embeds the same item texts many times over (dedup, UVA, every PFA
@@ -146,6 +184,12 @@ async def embed_items(items: List[str], model: Optional[str] = None) -> np.ndarr
         items: List of item texts to embed
         model: OpenAI embedding model name; defaults to settings.EMBEDDING_MODEL.
     """
+    if settings.APP_MODE == "mock":
+        logger.info(
+            "EMBED_ITEMS mock mode — deterministic hashed embeddings (no API), items=%d",
+            len(items),
+        )
+        return _mock_embed_texts(items)
     kwargs, model_name, is_azure = _embedding_target(model)
     space = _cache_space(kwargs, model_name)
     cached = _cache_lookup(space, items)
@@ -167,7 +211,7 @@ async def embed_items(items: List[str], model: Optional[str] = None) -> np.ndarr
         )
     else:
         client = AsyncOpenAI(
-            timeout=_EMBED_TIMEOUT_SECONDS, max_retries=_EMBED_MAX_RETRIES, **kwargs
+            timeout=_embed_timeout(), max_retries=_EMBED_MAX_RETRIES, **kwargs
         )
     # Close the per-call client so its HTTP connection pool isn't leaked
     async with client:
@@ -186,6 +230,12 @@ def embed_items_sync(items: List[str], model: Optional[str] = None) -> np.ndarra
 
     Used by PFA estimator when called from sync graph nodes.
     """
+    if settings.APP_MODE == "mock":
+        logger.info(
+            "EMBED_ITEMS_SYNC mock mode — deterministic hashed embeddings (no API), items=%d",
+            len(items),
+        )
+        return _mock_embed_texts(items)
     kwargs, model_name, is_azure = _embedding_target(model)
     space = _cache_space(kwargs, model_name)
     cached = _cache_lookup(space, items)
@@ -207,7 +257,7 @@ def embed_items_sync(items: List[str], model: Optional[str] = None) -> np.ndarra
         )
     else:
         client = OpenAI(
-            timeout=_EMBED_TIMEOUT_SECONDS, max_retries=_EMBED_MAX_RETRIES, **kwargs
+            timeout=_embed_timeout(), max_retries=_EMBED_MAX_RETRIES, **kwargs
         )
     with client:
         response = client.embeddings.create(model=model_name, input=missing)

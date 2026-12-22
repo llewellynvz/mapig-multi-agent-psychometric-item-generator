@@ -21,6 +21,8 @@ export function resolveApiBaseUrl(): string {
 export const API_BASE_URL = resolveApiBaseUrl();
 
 export const HEALTH_URL = `${API_BASE_URL}/healthz`;
+export const SETUP_STATUS_URL = `${API_BASE_URL}/v1/setup-status`;
+export const SETUP_URL = `${API_BASE_URL}/v1/setup`;
 export const GENERATE_ITEMS_URL = `${API_BASE_URL}/v1/generate-items`;
 export const GENERATE_ITEMS_STREAM_URL = `${API_BASE_URL}/v1/generate-items-stream`;
 export const RUN_STATUS_URL = (threadId: string) =>

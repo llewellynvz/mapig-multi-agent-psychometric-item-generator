@@ -4,6 +4,7 @@ import time
 import warnings
 import json
 import logging
+import math
 import re
 from typing import Callable, Dict, List, Optional, Tuple, Type, TypeVar
 
@@ -21,11 +22,35 @@ class TokenUsage(BaseModel):
     """Token usage information from LLM response."""
     input_tokens: int = 0
     output_tokens: int = 0
-    reasoning_tokens: int = 0  # Phase 7: GPT-5.2 reasoning token tracking
     total_tokens: int = 0
     model_name: str = ""
-    cache_creation_input_tokens: int = 0  # Anthropic: tokens written to cache
-    cache_read_input_tokens: int = 0  # Anthropic: tokens read from cache (90% discount)
+    cache_creation_input_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    cost_usd: Optional[float] = None
+
+
+def add_usage(a: TokenUsage, b: TokenUsage) -> TokenUsage:
+    if not b.total_tokens:
+        return a
+    if not a.total_tokens:
+        return b.model_copy(update={"model_name": a.model_name or b.model_name})
+    both_costed = a.cost_usd is not None and b.cost_usd is not None
+    return a.model_copy(
+        update={
+            "input_tokens": a.input_tokens + b.input_tokens,
+            "output_tokens": a.output_tokens + b.output_tokens,
+            "total_tokens": a.total_tokens + b.total_tokens,
+            "cache_creation_input_tokens": a.cache_creation_input_tokens + b.cache_creation_input_tokens,
+            "cache_read_input_tokens": a.cache_read_input_tokens + b.cache_read_input_tokens,
+            "cost_usd": a.cost_usd + b.cost_usd if both_costed else None,
+        }
+    )
+
+
+def with_usage(error: Exception, usage: TokenUsage) -> Exception:
+    """Let a failed call carry the tokens it was billed for to the code that catches the error."""
+    error.usage = usage
+    return error
 
 
 def _extract_token_usage(response_message, model_name: str = "") -> TokenUsage:
@@ -58,7 +83,10 @@ def _extract_token_usage(response_message, model_name: str = "") -> TokenUsage:
         # Claude format
         if "usage" in metadata:
             claude_usage = metadata["usage"]
-            usage.input_tokens = claude_usage.get("input_tokens", 0)
+            usage.input_tokens = sum(
+                claude_usage.get(key) or 0
+                for key in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+            )
             usage.output_tokens = claude_usage.get("output_tokens", 0)
             usage.total_tokens = usage.input_tokens + usage.output_tokens
         # OpenAI format
@@ -82,8 +110,12 @@ def _extract_token_usage(response_message, model_name: str = "") -> TokenUsage:
             details = openai_usage.get("prompt_tokens_details") or {}
             if isinstance(details, dict):
                 usage.cache_read_input_tokens = details.get("cached_tokens", 0) or 0
+                usage.cache_creation_input_tokens = details.get("cache_write_tokens", 0) or 0
             elif hasattr(details, "cached_tokens"):
                 usage.cache_read_input_tokens = getattr(details, "cached_tokens", 0) or 0
+            cost = openai_usage.get("cost")
+            if isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(cost) and cost >= 0:
+                usage.cost_usd = float(cost)
 
     return usage
 
@@ -95,41 +127,19 @@ def truncate_review_comment_fields(data: dict) -> dict:
     for comment in data.get("comments", []) or []:
         if isinstance(comment, dict):
             if isinstance(comment.get("issue"), str):
-                comment["issue"] = comment["issue"][:210]
+                comment["issue"] = comment["issue"][:500]
             if isinstance(comment.get("suggested_edit"), str):
                 comment["suggested_edit"] = comment["suggested_edit"][:300]
     return data
 
 
-def invoke_structured(
-    schema: Type[SchemaT],
-    messages: List[Message],
-    agent_name: Optional[str] = None,
-    model_provider: Optional[str] = None,
-    use_cache_control: bool = True,
-    use_chatgpt_critics: bool = False,
-) -> SchemaT:
-    """
-    Invoke the configured LLM and return validated structured output.
-
-    Works for:
-      - APP_MODE=openai
-      - APP_MODE=azure
-      - APP_MODE=claude
-
-    Args:
-        schema: Pydantic model class for response validation
-        messages: List of chat messages
-        agent_name: Optional agent identifier for smart allocation
-        model_provider: Optional provider override ("claude" or "openai")
-        use_cache_control: Enable prompt caching for system messages (default: True)
-        use_chatgpt_critics: Use ChatGPT for critic agents (cost comparison mode)
-
-    Returns:
-        Validated response instance of schema type
-    """
-    result, _ = invoke_structured_with_usage(schema, messages, agent_name, model_provider, use_cache_control, use_chatgpt_critics)
-    return result
+def chat_model_name(llm) -> str:
+    return (
+        getattr(llm, "model_name", None)
+        or getattr(llm, "model", None)
+        or getattr(llm, "deployment_name", None)
+        or "unknown"
+    )
 
 
 def invoke_structured_with_usage(
@@ -171,7 +181,7 @@ def invoke_structured_with_usage(
         Tuple of (validated response instance, token usage)
     """
     if settings.APP_MODE not in ("openai", "azure", "claude"):
-        raise RuntimeError("invoke_structured called in mock mode. Use the mock agents instead.")
+        raise RuntimeError("invoke_structured_with_usage called in mock mode. Use the mock agents instead.")
 
     # Use smart allocation if both parameters provided
     if agent_name and model_provider:
@@ -185,13 +195,7 @@ def invoke_structured_with_usage(
         from backend.agents.llm_factory import get_chat_model
         llm = get_chat_model()
 
-    # Determine model name for tracking
-    model_name = (
-        getattr(llm, "model_name", None)
-        or getattr(llm, "model", None)
-        or getattr(llm, "deployment_name", None)
-        or "unknown"
-    )
+    model_name = chat_model_name(llm)
 
     # Convert messages to LangChain format with optional cache_control
     # Only apply cache control for Claude models (Anthropic API)
@@ -249,6 +253,7 @@ def invoke_structured_with_usage(
             f" error_type={error_type}" if error_type else "",
         )
 
+    usage = TokenUsage(model_name=model_name)
     # Primary path: provider/tool-based structured output
     fallback_reason: Optional[Exception] = None
     _t0 = time.perf_counter()
@@ -331,25 +336,23 @@ def invoke_structured_with_usage(
         exc_info=e,
     )
     _t0_fb = time.perf_counter()
-    ai_msg = llm.invoke(messages)
-    _elapsed_fb = time.perf_counter() - _t0_fb
-    usage = _extract_token_usage(ai_msg, model_name)
-    _emit_llm_call_log(
-        _elapsed_fb, usage, status="fallback", error_type=type(e).__name__,
-    )
-
     try:
+        ai_msg = llm.invoke(messages)
+        usage = add_usage(usage, _extract_token_usage(ai_msg, model_name))
+        _emit_llm_call_log(
+            time.perf_counter() - _t0_fb, usage, status="fallback", error_type=type(e).__name__,
+        )
         return (_validate_payload(schema, _content_text(ai_msg.content), pre_validate), usage)
-    except Exception as parse_err:
+    except Exception as fallback_err:
         logger.error(
-            "STRUCTURED_OUTPUT_FALLBACK_PARSE_FAIL agent=%s schema=%s error_type=%s",
-            agent_name or "unknown", schema.__name__, type(parse_err).__name__,
+            "STRUCTURED_OUTPUT_FALLBACK_FAIL agent=%s schema=%s error_type=%s",
+            agent_name or "unknown", schema.__name__, type(fallback_err).__name__,
             exc_info=True,
         )
         _emit_llm_call_log(
-            _elapsed_fb, usage, status="fail", error_type=type(parse_err).__name__,
+            time.perf_counter() - _t0_fb, usage, status="fail", error_type=type(fallback_err).__name__,
         )
-        raise
+        raise with_usage(fallback_err, usage)
 
 
 def _is_timeout_error(exc: BaseException) -> bool:

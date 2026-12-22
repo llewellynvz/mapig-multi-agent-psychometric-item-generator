@@ -116,6 +116,13 @@ comparison_report.md
 
 REVIEW.md
 
+# Copyrighted published item texts, kept on this machine only (never commit)
+data/published_item_library.json
+
 # Local planning docs (never commit)
 docs/PRD.md
 gsd-pipeline.sh
+
+# Kept on this machine only: the source key of the pilot rating study and private mail
+tier3/pilot/key.csv
+tier2_benchmark/email_to_vanzyl.md

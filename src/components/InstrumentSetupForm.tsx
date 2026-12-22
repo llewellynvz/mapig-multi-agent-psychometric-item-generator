@@ -13,6 +13,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { TagInput } from "@/components/TagInput";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/use-toast";
+import type { LocalModel } from "@/hooks/useHealth";
 import {
   instrumentSetupSchema,
   type InstrumentSetupFormValues,
@@ -25,13 +26,14 @@ import {
 
 const STORAGE_KEY = "mapig-instrument-setup";
 
-function loadFromStorage(): Partial<InstrumentSetupFormValues> | null {
+type SavedSetup = Partial<InstrumentSetupFormValues> & { items_per_facet?: number };
+
+function loadFromStorage(): SavedSetup | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<InstrumentSetupFormValues>;
-    return parsed;
+    return JSON.parse(raw) as SavedSetup;
   } catch {
     return null;
   }
@@ -40,7 +42,7 @@ function loadFromStorage(): Partial<InstrumentSetupFormValues> | null {
 function saveToStorage(values: InstrumentSetupFormValues) {
   if (typeof window === "undefined") return;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(values));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...values, items_per_facet: values.item_count }));
   } catch {
     // ignore
   }
@@ -55,6 +57,8 @@ export interface InstrumentSetupFormProps {
   isPending?: boolean;
   threadIdInput?: string;
   onThreadIdChange?: (value: string) => void;
+  localModel?: string;
+  localModels?: LocalModel[];
 }
 
 function setErrorsFromDetail(setError: UseFormSetError<InstrumentSetupFormValues>, detail: unknown) {
@@ -158,6 +162,8 @@ export const InstrumentSetupForm = React.forwardRef<InstrumentSetupFormRef, Inst
   isPending = false,
   threadIdInput = "",
   onThreadIdChange,
+  localModel,
+  localModels = [],
 }, ref) {
   const { toast } = useToast();
   const form = useForm<InstrumentSetupFormValues>({
@@ -168,7 +174,7 @@ export const InstrumentSetupForm = React.forwardRef<InstrumentSetupFormRef, Inst
   React.useEffect(() => {
     const saved = loadFromStorage();
     if (!saved) return;
-    const savedItemCount = Number(saved.item_count ?? 10);
+    const savedItemCount = Number(saved.items_per_facet ?? defaultInstrumentSetup.item_count);
 
     form.reset({
       ...defaultInstrumentSetup,
@@ -176,7 +182,7 @@ export const InstrumentSetupForm = React.forwardRef<InstrumentSetupFormRef, Inst
       construct_definition: saved.construct_definition ?? "",
       target_population: saved.target_population ?? "",
       response_scale: saved.response_scale ?? defaultInstrumentSetup.response_scale,
-      item_count: Number.isFinite(savedItemCount) ? Math.max(2, savedItemCount) : 10,
+      item_count: Number.isFinite(savedItemCount) ? Math.max(2, savedItemCount) : defaultInstrumentSetup.item_count,
       constraints: Array.isArray(saved.constraints) ? saved.constraints : [...DEFAULT_CONSTRAINTS],
       cultural_group: saved.cultural_group ?? "",
       construct_exclusions: saved.construct_exclusions ?? "",
@@ -216,8 +222,8 @@ export const InstrumentSetupForm = React.forwardRef<InstrumentSetupFormRef, Inst
   const submitValues = React.useCallback((values: InstrumentSetupFormValues) => {
     saveToStorage(values);
     const threadId = threadIdInput.trim() || undefined;
-    onSubmit(values, threadId);
-  }, [onSubmit, threadIdInput]);
+    onSubmit(localModel ? { ...values, use_chatgpt_critics: false, use_gpt52_analytics: false } : values, threadId);
+  }, [onSubmit, threadIdInput, localModel]);
 
   const handleSubmit = React.useCallback(
     (event?: React.BaseSyntheticEvent) => {
@@ -293,7 +299,7 @@ export const InstrumentSetupForm = React.forwardRef<InstrumentSetupFormRef, Inst
                 )}
               </div>
               <div className="space-y-2">
-                <Label htmlFor="cultural_group">Cultural / Regional Group</Label>
+                <Label htmlFor="cultural_group">Cultural / regional group (optional but recommended)</Label>
                 <Input
                   id="cultural_group"
                   placeholder="e.g. South African, Zulu, East Asian"
@@ -362,7 +368,7 @@ export const InstrumentSetupForm = React.forwardRef<InstrumentSetupFormRef, Inst
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="item_count">Item count (2–50)</Label>
+              <Label htmlFor="item_count">Items per facet (2–50)</Label>
               <Input
                 id="item_count"
                 type="number"
@@ -397,7 +403,7 @@ export const InstrumentSetupForm = React.forwardRef<InstrumentSetupFormRef, Inst
                   id="is_unidimensional"
                   checked={form.watch("is_unidimensional")}
                   onCheckedChange={(checked) => form.setValue("is_unidimensional", checked)}
-                  className="data-[state=checked]:bg-[#008da1] data-[state=unchecked]:bg-[#b1dd0c]"
+                  className="data-[state=checked]:bg-[#008da1] data-[state=unchecked]:bg-slate-500 data-[state=unchecked]:border-slate-300"
                 />
               </div>
             </div>
@@ -422,11 +428,32 @@ export const InstrumentSetupForm = React.forwardRef<InstrumentSetupFormRef, Inst
                   id="include_qualitative"
                   checked={form.watch("include_qualitative")}
                   onCheckedChange={(checked) => form.setValue("include_qualitative", checked)}
-                  className="data-[state=checked]:bg-[#008da1] data-[state=unchecked]:bg-[#b1dd0c]"
+                  className="data-[state=checked]:bg-[#008da1] data-[state=unchecked]:bg-slate-500 data-[state=unchecked]:border-slate-300"
                 />
               </div>
             </div>
 
+            {localModel ? (
+              <div className="space-y-1 text-xs text-muted-foreground">
+                <p>
+                  Runs locally on <span className="font-medium text-white">{localModel}</span>. Every agent uses this model, and only the literature search goes online.
+                </p>
+                <p>Chat models installed in Ollama:</p>
+                <ul className="list-disc pl-5">
+                  {localModels.map((m) => (
+                    <li key={m.name}>
+                      {m.name}
+                      {m.in_use ? " (in use)" : ""}
+                      {m.long_prompts ? "" : " (needs num_ctx 32768, see ollama/Modelfile)"}
+                    </li>
+                  ))}
+                </ul>
+                <p>
+                  To switch, set LOCAL_LLM_MODEL in .env and restart MAPIG. We tested gemma4-e2b-mapig. Other models may fail or run slowly.
+                </p>
+              </div>
+            ) : (
+              <>
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-4">
                 <div className="space-y-1">
@@ -434,11 +461,11 @@ export const InstrumentSetupForm = React.forwardRef<InstrumentSetupFormRef, Inst
                   <p className="text-xs text-muted-foreground mr-6">
                     {form.watch("use_chatgpt_critics") ? (
                       <>
-                        <span className="font-medium text-white">ChatGPT 5.2</span> — Critics, validators, and reviewers use OpenAI for cost savings. Item writer always uses Claude Sonnet.
+                        <span className="font-medium text-white">ChatGPT 5.2</span> — The reviewers and the critic use OpenAI. The item writer and the validator stay on Claude.
                       </>
                     ) : (
                       <>
-                        <span className="font-medium text-white">Claude</span> — All agents use Claude models (Opus/Sonnet). Item writer uses Claude Sonnet.
+                        <span className="font-medium text-white">Claude</span> — Claude writes, edits and checks the items. The bias review, the critic and other helper checks use a small OpenAI model.
                       </>
                     )}
                   </p>
@@ -447,7 +474,7 @@ export const InstrumentSetupForm = React.forwardRef<InstrumentSetupFormRef, Inst
                   id="use_chatgpt_critics"
                   checked={form.watch("use_chatgpt_critics")}
                   onCheckedChange={(checked) => form.setValue("use_chatgpt_critics", checked)}
-                  className="data-[state=checked]:bg-[#008da1] data-[state=unchecked]:bg-[#b1dd0c]"
+                  className="data-[state=checked]:bg-[#008da1] data-[state=unchecked]:bg-slate-500 data-[state=unchecked]:border-slate-300"
                 />
               </div>
             </div>
@@ -472,10 +499,12 @@ export const InstrumentSetupForm = React.forwardRef<InstrumentSetupFormRef, Inst
                   id="use_gpt52_analytics"
                   checked={form.watch("use_gpt52_analytics")}
                   onCheckedChange={handleGPT52Toggle}
-                  className="data-[state=checked]:bg-[#008da1] data-[state=unchecked]:bg-[#b1dd0c]"
+                  className="data-[state=checked]:bg-[#008da1] data-[state=unchecked]:bg-slate-500 data-[state=unchecked]:border-slate-300"
                 />
               </div>
             </div>
+              </>
+            )}
 
             <div className="space-y-2">
               <Label>Constraints</Label>

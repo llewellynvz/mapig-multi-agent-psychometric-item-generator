@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from functools import lru_cache
 from typing import Optional, Union
 
@@ -12,15 +13,15 @@ from backend.settings import settings
 # Agent model overrides for cost optimization
 # Format: "agent_name": ("provider", "model_name")
 AGENT_MODEL_OVERRIDES = {
-    "bias_reviewer": ("openai", "gpt-5.4-mini"),  # Cost-effective for fairness detection
-    "critic": ("openai", "gpt-5.4-mini"),  # Cost-effective, has rule fallback (90% zero-token)
+    "bias_reviewer": ("openai", settings.AUX_OPENAI_MODEL),
+    "critic": ("openai", settings.AUX_OPENAI_MODEL),
     # Phase 14-16: PFA + Expert Panel + Persona Validator
-    "persona_validator": ("openai", "gpt-5.4-mini"),  # Lightweight ambiguity detection
-    "expert_panel_psychometric": ("openai", "gpt-5.4-mini"),  # Cost-controlled face validity
-    "expert_panel_domain": ("openai", "gpt-5.4-mini"),  # Cost-controlled construct fidelity
-    "expert_panel_localization": ("openai", "gpt-5.4-mini"),  # Cost-controlled cultural fit
+    "persona_validator": ("openai", settings.AUX_OPENAI_MODEL),
+    "expert_panel_psychometric": ("openai", settings.AUX_OPENAI_MODEL),
+    "expert_panel_domain": ("openai", settings.AUX_OPENAI_MODEL),
+    "expert_panel_localization": ("openai", settings.AUX_OPENAI_MODEL),
     # Phase 17: Synthetic-respondent pilot
-    "synthetic_respondent": ("openai", "gpt-5.4-mini"),  # One cheap call per simulated respondent
+    "synthetic_respondent": ("openai", settings.AUX_OPENAI_MODEL),
 }
 
 # Default per-request client timeout; agents with long outputs (meta_editor)
@@ -58,6 +59,8 @@ def get_openai_chat_model(
     Returns:
         ChatOpenAI instance configured for the specified model
     """
+    if settings.LOCAL_LLM_BASE_URL:
+        return _local_chat_model(settings.OPENAI_TEMPERATURE)
     if not settings.OPENAI_API_KEY:
         raise ValueError("OpenAI API key required for OpenAI models")
 
@@ -66,10 +69,11 @@ def get_openai_chat_model(
     kwargs = {
         "model": model_name,
         "api_key": settings.OPENAI_API_KEY,
-        "temperature": 0.2,
         "max_retries": max_retries,
         "timeout": timeout,
     }
+    if settings.OPENAI_TEMPERATURE is not None:
+        kwargs["temperature"] = settings.OPENAI_TEMPERATURE
     if settings.OPENAI_BASE_URL:
         kwargs["base_url"] = settings.OPENAI_BASE_URL
 
@@ -232,10 +236,25 @@ def _to_openrouter_slug(model: str) -> str:
     return f"anthropic/{model}"
 
 
+TEMPERATURE_MODEL_PREFIXES = ("claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5", "claude-opus-4-5", "claude-sonnet-4-5")
+
+
+def _local_chat_model(temperature: Optional[float] = 0.2) -> ChatOpenAI:
+    return ChatOpenAI(
+        model=settings.LOCAL_LLM_MODEL,
+        api_key="local",
+        base_url=settings.LOCAL_LLM_BASE_URL,
+        temperature=temperature,
+        max_retries=1,
+        timeout=settings.LOCAL_LLM_TIMEOUT,
+        reasoning_effort=settings.LOCAL_LLM_REASONING_EFFORT,
+    )
+
+
 @lru_cache(maxsize=6)
 def get_claude_chat_model(
     model: str = "claude-opus-4-6",
-    temperature: float = 0.2,
+    temperature: Optional[float] = 0.2,
     timeout: int = DEFAULT_CLIENT_TIMEOUT_SECONDS,
     max_retries: int = DEFAULT_CLIENT_MAX_RETRIES,
 ):
@@ -247,14 +266,20 @@ def get_claude_chat_model(
 
     Args:
         model: Claude model name (e.g., "claude-opus-4-6", "claude-sonnet-4-5")
-        temperature: sampling temperature
+        temperature: sampling temperature, sent only to TEMPERATURE_MODEL_PREFIXES models
         timeout: Per-request timeout in seconds
 
     Raises:
         ValueError: If CLAUDE_API_KEY is not configured
     """
+    if settings.LOCAL_LLM_BASE_URL:
+        return _local_chat_model(temperature)
     if not settings.CLAUDE_API_KEY:
         raise ValueError("CLAUDE_API_KEY required for Claude models")
+    if not model.replace(".", "-").startswith(TEMPERATURE_MODEL_PREFIXES):
+        if temperature is not None:
+            logging.getLogger(__name__).warning("MODEL_DEFAULT_SAMPLING model=%s ignores temperature=%s", model, temperature)
+        temperature = None
 
     if settings.CLAUDE_BASE_URL:
         # Route Claude through an OpenAI-compatible proxy (OpenRouter).
@@ -304,6 +329,8 @@ def get_gpt52_analytics_model() -> Union[ChatOpenAI, AzureChatOpenAI]:
     Raises:
         ValueError: If OPENAI_API_KEY not configured
     """
+    if settings.LOCAL_LLM_BASE_URL:
+        return _local_chat_model()
     if settings.AZURE_TEST_OVERRIDE:
         return _get_azure_test_analytics_model()
 
@@ -341,17 +368,17 @@ def get_chat_model_for_agent(
     a hard time budget gets a client whose worst case fits inside it.
 
     Smart allocation for Claude provider:
-    - validator agent: claude-opus-4-6 (highest accuracy for critical validation)
-    - all other agents: claude-sonnet-4-5 (cost-effective for drafting/reviewing)
+    - validator agent: settings.VALIDATOR_MODEL (highest accuracy for critical validation)
+    - all other agents: settings.CLAUDE_MAIN_MODEL (cost-effective for drafting/reviewing)
 
     Agent overrides (when AGENT_MODEL_OVERRIDES_ENABLED):
     - see AGENT_MODEL_OVERRIDES at module top (bias_reviewer, critic, persona
-      validator, expert panel, synthetic respondent → gpt-5.4-mini)
+      validator, expert panel, synthetic respondent → settings.AUX_OPENAI_MODEL)
 
     ChatGPT critics toggle (when use_chatgpt_critics=True):
-    - All critic agents (validator, linguistic_reviewer, bias_reviewer, content_reviewer, critic)
-      use ChatGPT o1-5.2-flex for cost comparison
-    - Item writer ALWAYS uses Claude Sonnet (unaffected by toggle)
+    - linguistic_reviewer, bias_reviewer, content_reviewer and critic use
+      settings.CHATGPT_CRITIC_MODEL for cost comparison
+    - Item writer and validator ALWAYS use Claude (unaffected by toggle)
 
     Args:
         agent_name: Agent identifier (e.g., "validator", "item_writer", "bias_reviewer")
@@ -364,6 +391,8 @@ def get_chat_model_for_agent(
     Raises:
         ValueError: If required API key missing for selected provider
     """
+    if settings.LOCAL_LLM_BASE_URL:
+        return _local_chat_model()
     retries = DEFAULT_CLIENT_MAX_RETRIES if max_retries is None else max_retries
     if settings.AZURE_TEST_OVERRIDE:
         azure_model = _azure_test_route(
@@ -386,7 +415,16 @@ def get_chat_model_for_agent(
 
     # Ensure item writer ALWAYS uses Claude Sonnet (ignore toggle)
     if agent_name == "item_writer":
-        return get_claude_chat_model(model="claude-sonnet-4-5", timeout=timeout, max_retries=retries)
+        if settings.ITEM_WRITER_BASE_URL:
+            return ChatOpenAI(
+                model=settings.ITEM_WRITER_MODEL,
+                api_key=settings.ITEM_WRITER_API_KEY,
+                base_url=settings.ITEM_WRITER_BASE_URL,
+                temperature=0.2,
+                max_retries=1,
+                timeout=900,
+            )
+        return get_claude_chat_model(model=settings.CLAUDE_MAIN_MODEL, timeout=timeout, max_retries=retries)
 
     # Check for agent-specific overrides
     if settings.AGENT_MODEL_OVERRIDES_ENABLED and agent_name in AGENT_MODEL_OVERRIDES:
@@ -399,10 +437,10 @@ def get_chat_model_for_agent(
     # Default allocation based on provider
     if model_provider == "claude":
         if agent_name == "validator":
-            return get_claude_chat_model(model="claude-opus-4-6", timeout=timeout, max_retries=retries)
+            return get_claude_chat_model(model=settings.VALIDATOR_MODEL, timeout=timeout, max_retries=retries)
         else:
             # All other agents use Sonnet for cost optimization
-            return get_claude_chat_model(model="claude-sonnet-4-5", timeout=timeout, max_retries=retries)
+            return get_claude_chat_model(model=settings.CLAUDE_MAIN_MODEL, timeout=timeout, max_retries=retries)
     elif model_provider == "openai":
         return get_openai_chat_model(timeout=timeout, max_retries=retries)
     else:
@@ -411,11 +449,13 @@ def get_chat_model_for_agent(
 
 def get_chat_model() -> Union[ChatOpenAI, AzureChatOpenAI, ChatAnthropic]:
     """Return the configured chat model for the current APP_MODE."""
+    if settings.LOCAL_LLM_BASE_URL:
+        return _local_chat_model()
     if settings.APP_MODE == "openai":
         return get_openai_chat_model()
     if settings.APP_MODE == "azure":
         return get_azure_chat_model()
     if settings.APP_MODE == "claude":
         # Default to Sonnet for general use
-        return get_claude_chat_model(model="claude-sonnet-4-5")
+        return get_claude_chat_model(model=settings.CLAUDE_MAIN_MODEL)
     raise RuntimeError("get_chat_model called in mock mode. Use the mock agents instead.")

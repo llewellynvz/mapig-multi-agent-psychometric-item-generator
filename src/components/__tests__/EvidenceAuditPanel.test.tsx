@@ -93,7 +93,7 @@ describe('EvidenceAuditPanel - Cost Tracking Display (API-07)', () => {
     expect(screen.queryByText(/Claude Sonnet.*Other Agents/i)).toBeNull();
 
     // OpenAI should NOT be displayed (zero cost)
-    expect(screen.queryByText(/OpenAI:/i)).toBeNull();
+    expect(screen.queryByText(/OpenAI/i)).toBeNull();
 
     // Total should still be displayed
     expect(screen.getByText('Total:')).toBeDefined();
@@ -120,27 +120,30 @@ describe('EvidenceAuditPanel - Cost Tracking Display (API-07)', () => {
     expect(screen.getByText('$3.58')).toBeDefined();
   });
 
-  it('displays all three provider costs when all are non-zero', () => {
+  it('displays all four provider costs when all are non-zero', () => {
     const auditWithAllCosts: AuditMetadata = {
       ...baseAudit,
       opus_cost: 1.00,
       sonnet_cost: 0.50,
       openai_cost: 0.75,
-      total_cost: 2.25,
+      chatgpt_cost: 0.25,
+      total_cost: 2.50,
     };
 
     renderExpanded(auditWithAllCosts);
 
-    // All three provider lines should be present
     expect(screen.getByText(/Claude Opus.*Validation/i)).toBeDefined();
     expect(screen.getByText(/Claude Sonnet.*Other Agents/i)).toBeDefined();
-    expect(screen.getByText(/OpenAI:/i)).toBeDefined();
+    expect(screen.getByText(/OpenAI mini models:/i)).toBeDefined();
+    expect(screen.getByText(/OpenAI other models:/i)).toBeDefined();
+    expect(screen.getByText(/Writing, review and check calls only/i)).toBeDefined();
 
     // All costs should be displayed
     expect(screen.getByText('$1.00')).toBeDefined();
     expect(screen.getByText('$0.50')).toBeDefined();
     expect(screen.getByText('$0.75')).toBeDefined();
-    expect(screen.getByText('$2.25')).toBeDefined();
+    expect(screen.getByText('$0.25')).toBeDefined();
+    expect(screen.getByText('$2.50')).toBeDefined();
   });
 
   it('renders cost section only when total_cost is a positive number', () => {

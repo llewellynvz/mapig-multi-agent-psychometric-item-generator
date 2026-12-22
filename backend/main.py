@@ -2,24 +2,30 @@ from __future__ import annotations
 
 import asyncio
 import datetime as _dt
+import http.client
 import json
 import logging
 import math
+import os
+import re
 import secrets
+import urllib.request
 import uuid
+from urllib.parse import urlsplit
 from contextlib import asynccontextmanager
 from collections import OrderedDict
 from typing import Any, Dict, Literal, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 
 logger = logging.getLogger("lmaig")
 
+from backend import setup_api
 from backend.graph import build_graph
 from backend.logging_setup import configure_logging
-from backend.logging_utils import get_performance_summary
+from backend.logging_utils import emit_log_event, get_performance_summary
 from backend.schemas import FinalOutput, UserRequest
 from backend.settings import STANDARD_ITEM_CONSTRAINTS, settings
 from backend.evaluation.baseline_runner import run_baseline_comparison, BaselineComparison
@@ -131,7 +137,7 @@ def _is_live(entry: Dict[str, Any]) -> bool:
     except (KeyError, TypeError, ValueError):
         return False
     age = (_dt.datetime.now(tz=_dt.timezone.utc) - updated).total_seconds()
-    return age < _RUN_STATUS_STALE_SECONDS
+    return age < max(_RUN_STATUS_STALE_SECONDS, settings.PIPELINE_TIME_BUDGET_SECS + 3600)
 
 
 class _PydanticSerializationFilter(logging.Filter):
@@ -146,9 +152,68 @@ class _PydanticSerializationFilter(logging.Filter):
         return "PydanticSerializationUnexpectedValue" not in record.getMessage()
 
 
+def _ollama_json(url: str, body: Optional[dict] = None) -> dict:
+    data = json.dumps(body).encode() if body else None
+    parts = urlsplit(url)
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, data=data, method="POST" if data else "GET"), timeout=10) as r:
+            return json.load(r)
+    except (OSError, ValueError, http.client.HTTPException) as exc:
+        raise RuntimeError(f"Local mode: Ollama request {parts.path} on {parts.hostname} failed ({exc}). Check that Ollama runs.") from exc
+
+
+_LOCAL_CONTEXT = 32768
+_LOCAL_MODELS: list = []
+
+
+def _context_length(info: dict) -> int:
+    match = re.search(r"num_ctx\s+(\d+)", info.get("parameters") or "")
+    return int(match.group(1)) if match else 0
+
+
+def _is_remote(info: dict) -> bool:
+    return bool(info.get("remote_host") or info.get("remote_model"))
+
+
+def _check_local_models() -> list:
+    ollama = setup_api.ollama_root(settings.LOCAL_LLM_BASE_URL)
+    tags = sorted(filter(None, (m.get("name") for m in _ollama_json(f"{ollama}/api/tags").get("models", []))))
+    shown = {}
+    for model in (settings.LOCAL_LLM_MODEL, settings.LOCAL_EMBEDDING_MODEL):
+        name = setup_api.find_model(model, tags)
+        if name is None:
+            raise RuntimeError(f"Local mode: Ollama has no model '{model}'. See the README section on local mode.")
+        shown[name] = _ollama_json(f"{ollama}/api/show", {"model": name})
+        if _is_remote(shown[name]):
+            raise RuntimeError(f"Local mode: '{model}' runs on a remote Ollama host, not on this computer.")
+        if model == settings.LOCAL_LLM_MODEL and _context_length(shown[name]) < _LOCAL_CONTEXT:
+            logger.warning("Local mode: '%s' has no num_ctx %d setting, so Ollama may cut long prompts short. See ollama/Modelfile.",
+                           model, _LOCAL_CONTEXT)
+    in_use, embedder = (m.removesuffix(":latest") for m in (settings.LOCAL_LLM_MODEL, settings.LOCAL_EMBEDDING_MODEL))
+    listed = []
+    for name in tags:
+        short = name.removesuffix(":latest")
+        try:
+            info = shown.get(name) or _ollama_json(f"{ollama}/api/show", {"model": name})
+        except RuntimeError:
+            continue
+        capabilities = info.get("capabilities") or (["embedding"] if "embed" in name else ["completion"])
+        if short != embedder and "completion" in capabilities and not _is_remote(info):
+            listed.append({"name": short, "in_use": short == in_use, "long_prompts": _context_length(info) >= _LOCAL_CONTEXT})
+    return listed
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_logging()
+    if settings.LOCAL_LLM_BASE_URL:
+        try:
+            _LOCAL_MODELS[:] = _check_local_models()
+        except RuntimeError as exc:
+            if os.environ.get("MAPIG_SETUP_ENABLED") != "1":
+                raise
+            setup_api.LOCAL_PROBLEM[:] = [str(exc)]
+            logger.error("%s Open the API & models window to fix this.", exc)
 
     # Suppress known harmless Pydantic serialization warnings from OpenAI SDK
     # (documented in CLAUDE.md as cosmetic — data parses correctly)
@@ -190,9 +255,12 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(setup_api.router)
+
 # Generation runs are expensive (many LLM calls); cap concurrent runs and
 # reject the overflow with 429 instead of letting them pile onto the budget.
-_GENERATION_SLOTS = asyncio.Semaphore(2)
+_MAX_RUNS = 1 if settings.LOCAL_LLM_BASE_URL else 2
+_GENERATION_SLOTS = asyncio.Semaphore(_MAX_RUNS)
 
 
 def require_api_key(x_api_key: Optional[str] = Header(default=None)) -> None:
@@ -207,11 +275,19 @@ def require_api_key(x_api_key: Optional[str] = Header(default=None)) -> None:
         raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key header")
 
 
-def _reject_if_at_capacity() -> None:
+def reject_other_sites(request: Request) -> None:
+    origin = request.headers.get("origin")
+    if os.environ.get("MAPIG_SETUP_ENABLED") == "1" and origin is not None and origin not in settings.cors_origins():
+        raise HTTPException(status_code=403, detail="MAPIG only starts runs from its own page.")
+
+
+def _reject_if_unavailable() -> None:
+    if setup_api.LOCAL_PROBLEM:
+        raise HTTPException(status_code=503, detail=f"{setup_api.LOCAL_PROBLEM[0]} Fix this, then restart MAPIG.")
     if _GENERATION_SLOTS.locked():
         raise HTTPException(
             status_code=429,
-            detail="Generation capacity reached (2 concurrent runs). Retry shortly.",
+            detail=f"Generation capacity reached ({_MAX_RUNS} concurrent runs). Retry shortly.",
         )
 
 
@@ -263,6 +339,8 @@ def root():
 
 @app.get("/healthz")
 def healthz():
+    if settings.LOCAL_LLM_BASE_URL:
+        return {"status": "ok", "mode": settings.APP_MODE, "local_model": settings.LOCAL_LLM_MODEL, "local_models": _LOCAL_MODELS}
     return {"status": "ok", "mode": settings.APP_MODE}
 
 
@@ -282,7 +360,7 @@ def run_status(thread_id: str):
     return state
 
 
-@app.post("/v1/generate-items", response_model=FinalOutput, dependencies=[Depends(require_api_key)])
+@app.post("/v1/generate-items", response_model=FinalOutput, dependencies=[Depends(reject_other_sites), Depends(require_api_key)])
 async def generate_items(
     request: UserRequest,
     x_thread_id: Optional[str] = Header(default=None),
@@ -293,7 +371,7 @@ async def generate_items(
     """
     if not hasattr(app.state, "graph"):
         raise HTTPException(status_code=503, detail="Graph not initialized")
-    _reject_if_at_capacity()
+    _reject_if_unavailable()
     _require_provider_credentials(request)
 
     thread_id = x_thread_id or str(uuid.uuid4())
@@ -367,7 +445,7 @@ async def generate_items(
     return JSONResponse(dumped)
 
 
-@app.post("/v1/generate-items-stream", dependencies=[Depends(require_api_key)])
+@app.post("/v1/generate-items-stream", dependencies=[Depends(reject_other_sites), Depends(require_api_key)])
 async def generate_items_stream(
     request: UserRequest,
     x_thread_id: Optional[str] = Header(default=None),
@@ -379,7 +457,7 @@ async def generate_items_stream(
     """
     if not hasattr(app.state, "graph"):
         raise HTTPException(status_code=503, detail="Graph not initialized")
-    _reject_if_at_capacity()
+    _reject_if_unavailable()
     _require_provider_credentials(request)
 
     thread_id = x_thread_id or str(uuid.uuid4())
@@ -423,7 +501,7 @@ async def generate_items_stream(
         no await between locked() and acquire(), so the acquire can't block."""
         if _GENERATION_SLOTS.locked():
             _set_run_status(thread_id, run_id, status="error", error="Generation capacity reached")
-            yield f"data: {json.dumps({'type': 'error', 'message': 'Generation capacity reached (2 concurrent runs). Retry shortly.'})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'message': f'Generation capacity reached ({_MAX_RUNS} concurrent runs). Retry shortly.'})}\n\n"
             return
         await _GENERATION_SLOTS.acquire()
         try:
@@ -437,6 +515,7 @@ async def generate_items_stream(
             # "iteration"; remember the last one seen instead of assuming 0.
             known_iteration = 0
             latest_final_output = None
+            low_evidence = None
 
             # Use astream to get incremental state updates
             # Each event is a dict: {node_name: state_dict}
@@ -471,6 +550,11 @@ async def generate_items_stream(
                         elif node_name == "regenerate_items_node":
                             yield f"data: {json.dumps({'type': 'status', 'message': 'Regenerating low-scoring items...'})}\n\n"
 
+                    n_evidence = len(node_state.get("evidence") or [])
+                    if settings.LOCAL_LLM_BASE_URL and node_name == "retrieve_node" and n_evidence < settings.EVIDENCE_MIN_CHUNKS:
+                        low_evidence = emit_log_event("warning", "retrieve_node", f"The literature search found {n_evidence} evidence chunks (target {settings.EVIDENCE_MIN_CHUNKS}), so items are based more on the local model. If this is far below the target, check the internet connection or OPENALEX_API_KEY.")
+                        yield f"data: {json.dumps(low_evidence)}\n\n"
+
                     # Emit validation results summary after validation_node completes
                     if node_name == "validation_node" and "validation_results" in node_state:
                         validation_results = node_state.get("validation_results", [])
@@ -496,6 +580,8 @@ async def generate_items_stream(
 
             # Stream fully consumed — send final output with all analytics data
             if latest_final_output is not None:
+                if low_evidence:
+                    latest_final_output.audit.warnings.append(low_evidence["message"])
                 try:
                     dumped = _json_safe(latest_final_output.model_dump(mode="json"))
                 except Exception:
@@ -558,7 +644,7 @@ async def generate_items_stream(
     )
 
 
-@app.post("/v1/run-evaluation", tags=["evaluation"], dependencies=[Depends(require_api_key)])
+@app.post("/v1/run-evaluation", tags=["evaluation"], dependencies=[Depends(reject_other_sites), Depends(require_api_key)])
 async def run_evaluation(model_provider: Literal["claude", "openai"] = "claude") -> dict:
     """Run evaluation suite and return baseline comparison results.
 
@@ -602,7 +688,7 @@ async def run_evaluation(model_provider: Literal["claude", "openai"] = "claude")
           }
         }
     """
-    _reject_if_at_capacity()
+    _reject_if_unavailable()
     try:
         async with _GENERATION_SLOTS:
             comparison = await run_baseline_comparison(model_provider)

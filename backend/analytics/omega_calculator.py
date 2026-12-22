@@ -3,7 +3,7 @@
 Computes the standardized-alpha formula
     alpha = (k * r_bar) / (1 + (k - 1) * r_bar)
 where k = number of items and r_bar = the mean off-diagonal embedding cosine
-similarity, treated as a pseudo inter-item correlation (Hommel & Arslan, 2024).
+similarity, treated as a pseudo inter-item correlation (Hommel & Arslan, 2025).
 
 This is NOT McDonald's omega (which requires factor loadings and error
 variances) and NOT respondent-based reliability. It is a pre-data semantic

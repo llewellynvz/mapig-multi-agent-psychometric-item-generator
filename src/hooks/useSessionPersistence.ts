@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { type FeedbackHistoryEntry } from "@/components/FeedbackHistoryPanel";
-import type { InstrumentSetupFormValues } from "@/lib/schemas";
+import { defaultInstrumentSetup, type InstrumentSetupFormValues } from "@/lib/schemas";
 import type { FinalOutput } from "@/lib/types";
 
 export type UiStep = "setup" | "run" | "results";
@@ -21,6 +21,7 @@ interface PersistedUiSession {
   threadIdInput: string;
   step: UiStep;
   submittedSetup: InstrumentSetupFormValues | null;
+  itemsPerFacet?: number;
   result: FinalOutput | null;
   humanFeedback: string;
   feedbackHistory: FeedbackHistoryEntry[];
@@ -53,7 +54,8 @@ export function useSessionPersistence() {
       }
       const saved = JSON.parse(raw) as PersistedUiSession;
       setThreadIdInput(saved.threadIdInput ?? "");
-      setSubmittedSetup(saved.submittedSetup ?? null);
+      const item_count = saved.itemsPerFacet ?? defaultInstrumentSetup.item_count;
+      setSubmittedSetup(saved.submittedSetup ? { ...saved.submittedSetup, item_count } : null);
       setResult(saved.result ?? null);
       setHumanFeedback(saved.humanFeedback ?? "");
       setFeedbackHistory(Array.isArray(saved.feedbackHistory) ? saved.feedbackHistory : []);
@@ -81,6 +83,7 @@ export function useSessionPersistence() {
       threadIdInput,
       step,
       submittedSetup,
+      itemsPerFacet: submittedSetup?.item_count,
       result,
       humanFeedback,
       feedbackHistory,

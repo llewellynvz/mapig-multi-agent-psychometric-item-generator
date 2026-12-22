@@ -1,657 +1,450 @@
 # MAPIG: Multi-Agent Psychometric Item Generator
 
-**Generate psychometrically sound assessment items in minutes, not weeks — with a full audit trail you can trust.**
+MAPIG is a research web application that drafts and screens self-report items for psychological constructs. A pipeline of language model agents gathers evidence, maps the facets of a construct, writes candidate items, reviews them and estimates the structure of the scale. It is written for researchers, psychometricians and clinicians who develop or adapt scales.
 
-MAPIG is a research-grade web app that helps researchers, psychometricians, and clinicians draft survey items for new (or existing) psychological constructs. Type in what you want to measure, and a team of specialised AI agents will gather the academic evidence, map the construct's facet structure, draft Likert items, review them for clarity and bias, refine them through multiple rounds, and then estimate the scale's reliability and validity — all before you recruit a single respondent.
+The output is a set of candidate items for expert judgement and pilot testing. Its statistics are estimates from item wording and model judgements. They do not replace data from real respondents.
 
-![MAPIG system architecture — illustrated overview of all 17 agents organised across 7 phases](./public/mapig_arc.png)
+![Diagram of the MAPIG pipeline in seven zones, from evidence through mapping, drafting, triple review, revision and pre-calibration to analytics](./public/mapig_arc.png)
 
-## Video tutorial
+The figure shows the main path. It leaves out mock mode, duplicate removal, the optional synthetic pilot and the optional interview questions.
 
-[![MAPIG Tutorial](https://img.youtube.com/vi/E7Hq1bwF5sk/maxresdefault.jpg)](https://youtu.be/E7Hq1bwF5sk?si=FKhQORlNa61qjNcP)
+[Watch the video walkthrough on YouTube](https://youtu.be/E7Hq1bwF5sk) (10 minutes). It was published in March 2026 and shows an earlier version, so some screens and steps differ.
 
-A full walkthrough — how to define a construct, run the pipeline, read the results.
+[Getting started](#getting-started) · [Pipeline](#how-the-pipeline-works) · [Statistics](#statistics-and-quality-checks) · [Copy check](#copy-check-and-the-encrypted-library) · [Models and cost](#models-cost-and-audit-trail) · [Limitations](#reproducibility-and-limitations) · [Reference](#reference) · [How to cite](#how-to-cite)
 
----
+## What goes in and what comes out
 
-## Table of contents
+MAPIG needs four inputs.
 
-1. [What MAPIG does](#what-mapig-does)
-2. [Pipeline at a glance](#pipeline-at-a-glance)
-3. [The agents — at a glance](#the-agents--at-a-glance)
-4. [Pre-calibration analytics](#pre-calibration-analytics)
-5. [LLM allocation & cost](#llm-allocation--cost)
-6. [Observability & audit trail](#observability--audit-trail)
-7. [Getting started](#getting-started)
-8. [Testing (unit + Playwright E2E)](#testing-unit--playwright-e2e)
-9. [Repository structure](#repository-structure)
-10. [Deployment (Vercel)](#deployment-vercel)
-11. [API reference](#api-reference)
-12. [References](#references)
-
----
-
-## What MAPIG does
-
-You give MAPIG four things:
-
-1. **A construct name** (e.g., `Workplace belonging`)
-2. **A precise definition** (what it is, what it isn't)
-3. **A target population** (e.g., `full-time employees in hybrid work`)
-4. **A response scale** (e.g., `5-point Likert: Strongly disagree to Strongly agree`)
-
-Then it runs a six-phase, end-to-end pipeline:
-
-| Phase | What happens | Why it matters |
-|---|---|---|
-| **1. Evidence gathering** | Searches your local research library + Perplexity's academic search for theoretical grounding. | Items must be *evidence-anchored*, not invented. |
-| **2. Construct mapping** | Identifies the construct's facets (sub-dimensions) before writing anything. | Prevents 10 items that are all synonyms of each other. |
-| **3. Item drafting** | Generates Likert items, slightly over-generated so weak ones can be pruned. | Drafts that respect facets, evidence, and best practices. |
-| **4. Validation + review** | Validates each item on 4 dimensions; three reviewers (linguistic / bias / content) run in parallel. | Quality gate with multiple independent angles. |
-| **5. Critic & revise** | A critic decides accept-or-revise; a meta-editor surgically applies feedback. | Up to 3 revision rounds with adaptive thresholds. |
-| **6. Pre-calibration analytics** | Persona check, PFA pruning, expert panel, factor analysis, instrument benchmarking, plagiarism. | Tells you what you have *before* recruiting respondents. |
-
-The output: candidate items + a structural report (factor recovery, reliability, validity benchmarks, expert verdicts) + a complete audit trail.
-
----
-
-## Pipeline at a glance
-
-![MAPIG pipeline flow — six phases from evidence through pre-calibration analytics, with all 17 agents shown in their phase](./public/mapig_arc1.png)
-
-```
-                    ┌─ Retrieval Agent (local sources)
-Evidence gathering ─┤
-                    └─ Web Surfer (Perplexity academic search)
-                                │
-                                ▼
-                       Facet Mapper  ← decides facet structure
-                                │
-                                ▼
-                       Item Writer  ← drafts ~1.3× requested items
-                                │
-                                ▼
-                  ┌─ Validator (4-dim scoring, up to 3 attempts)
- Validation gate ─┤
-                  └─ Persona Validator (cognitive interview, 3 personas)
-                                │
-                ┌───────────────┼───────────────┐
-                ▼               ▼               ▼
-       Linguistic      Bias            Content       (parallel)
-        Reviewer    Reviewer         Reviewer
-                └───────────────┼───────────────┘
-                                ▼
-                            Critic ── revise ──▶ Meta Editor ──┐
-                                │       (loop, max 3 rounds)   │
-                              accept                          ◀┘
-                                │
-                                ▼
-                       PFA Pruning  ← drops weak items via factor analysis
-                                │
-                                ▼
-                      Expert Panel  ← psychometric / domain / localization
-                       (3 experts + 1 debate round + IRR)
-                                │
-                                ▼
-                  Meta Editor (one final pass)
-                                │
-                                ▼
-                          Finalize
-                                │
-            ┌───────────────────┼───────────────────┐
-            ▼                   ▼                   ▼
-     Correlation +      Instrument          Cross-construct
-       PFA Analytics     Comparison +         Discriminant
-     (parallel)        Validity + Plagiarism  Validity
-                                │
-                                ▼
-                       Final Output (with full audit)
-```
-
-**Total typical runtime**: 60–250 seconds depending on iteration count and Perplexity latency.
-
----
-
-## The agents — at a glance
-
-MAPIG runs **17 specialised agents** that pass work down an assembly line. Each one has a single, clear job. Here's what each one does, grouped by phase.
-
-### Phase 1 — Evidence gathering
-
-The librarians. They find the academic grounding so every item is anchored in real research.
-
-| Agent | What it does |
+| Input | Example |
 |---|---|
-| 📚 **Retrieval Agent** | Searches your local research library for theoretical grounding. No LLM, no API cost. |
-| 🌐 **Web Surfer** | Searches Perplexity's academic mode for peer-reviewed evidence — restricted to a domain allowlist (DOI, APA, Springer, Wiley, SAGE, Cambridge, etc.). |
+| Construct name | `Workplace belonging` (Jena & Pradhan, 2018) |
+| Construct definition | What the construct is, which facets it has and what it excludes |
+| Target population | `Full-time employees in hybrid work` |
+| Response scale | `5-point Likert: Strongly disagree to Strongly agree` |
 
-### Phase 2 — Construct architecture
+The agents write items for the definition and not for the name. In the [replication benchmark](./tier2_benchmark/FINDINGS.md) an incomplete definition of burnout produced items that crossed facets, so name the facets and the boundaries in the definition.
 
-| Agent | What it does |
+A finished run returns these results.
+
+| Result | Content |
 |---|---|
-| 🗺️ **Facet Mapper** | Identifies the construct's facets (sub-dimensions) before any items are written. Prevents the classic problem of 10 items that are all paraphrases of each other. |
+| Candidate items | Item text, facet, rationale, evidence citations and validation score |
+| Review record | Comments of the linguistic, bias and content reviewers for every round |
+| Estimated structure | Similarity matrix, factor loadings, item network and consistency estimates |
+| Simulated judgement | Ratings by three expert roles, and by three respondent personas if that check ran |
+| Comparison | One instrument for the same construct and one for a related construct |
+| Audit record | Run identifiers, stop reason, warnings and cost |
 
-### Phase 3 — Item creation & quality gate
+The browser saves your last result and your inputs on this computer, and they come back when you open MAPIG in the same browser again. Starting another run or choosing **Edit Setup** deletes the saved result, so first download a result you want to keep as CSV, JSON or Markdown. The JSON file holds the complete result. **Clear Results** at the top of the page removes the result and keeps your inputs. On a shared computer, clear the site data of the browser when you finish.
 
-| Agent | What it does |
-|---|---|
-| ✍️ **Item Writer** | Drafts Likert items grounded in evidence, following best practices. Over-generates by ~1.3× so weak items can be pruned later. |
-| ✅ **Validator** | Scores every item on 4 weighted dimensions (correspondence, distinctiveness, clarity, specificity). Items below 7/10 get regenerated automatically. |
-| 👥 **Persona Validator** | Three respondent personas read each item like real users would. Items where personas disagree by ≥ 2 points get flagged for ambiguity. |
+### How many items a run writes
 
-### Phase 4 — Triple review (parallel)
-
-Three independent reviewers run at the same time, each looking at a different angle.
-
-| Agent | What it does |
-|---|---|
-| 📖 **Linguistic Reviewer** | Catches readability problems: vague quantifiers, idioms, double-barreled items, ambiguous wording. |
-| ⚖️ **Bias Reviewer** | Detects 7 types of differential item functioning bias (cultural, linguistic, socioeconomic, intersectional, …). |
-| 🎯 **Content Reviewer** | Tests construct alignment — does each item really measure what we said? Or is it drifting into a neighbouring construct? |
-
-### Phase 5 — Decide & revise
-
-The decision-makers. They run a tight loop: at most 3 rounds, with adaptive thresholds and a stagnation safety net.
-
-| Agent | What it does |
-|---|---|
-| 🤔 **Critic** | Decides accept or revise based on all reviewer feedback. 90% of the time it decides without using any LLM tokens (rule-based fast path). |
-| ✂️ **Meta Editor** | Surgically applies the reviewer feedback to fix only the flagged issues — without breaking what's already working. |
-
-### Phase 6 — Pre-calibration
-
-Once the items are clean, two structural-validity checks run before the final analytics.
-
-| Agent | What it does |
-|---|---|
-| 🧮 **PFA Pruning** | Runs factor analysis on item embeddings (Pseudo-Factor Analysis). Drops items that don't load cleanly on their parent factor. |
-| 👨‍🔬 **Expert Panel** | Three experts (psychometric, domain, localization) score the items, debate one round, and agree on any final revisions. |
-
-### Phase 7 — Post-finalization analytics (parallel)
-
-The final report card. All four run simultaneously to estimate the scale's quality before you collect any data.
-
-| Agent | What it does |
-|---|---|
-| 📊 **Correlation Estimator** | Estimates inter-item relationships from embedding cosine similarity, with a pseudo-alpha (semantic) consistency estimate — a pre-data signal, honestly labeled, not respondent statistics. |
-| 📐 **PFA Analytics** | Reports the final factor structure as a CFA path diagram (η, λ, ε, φ) with full measurement equations. |
-| 🔍 **Instrument Searcher** | Finds published scales for benchmarking — one that measures the same construct (convergent), one that measures a related-but-distinct one (discriminant). |
-| 🧪 **Validity Scorer** | Estimates convergent and discriminant validity against those benchmarks + checks every item for plagiarism against known instruments. |
-| 🧬 **Synthetic Pilot** (opt-in) | Simulated respondents with drawn trait levels rate every item, then real classical statistics run on the matrix: Pearson correlations with confidence intervals, Cronbach's alpha, omega, parallel analysis, KMO, Bartlett. Every number is labeled synthetic — item triage only. |
-| 🕸️ **EGA/UVA** | Network-based dimensionality signal (community detection on the item network) plus redundancy detection: item pairs that overlap too much get flagged and prioritized for pruning. |
-| 💬 **Qualitative Questions** (opt-in) | Open-ended, cognitive-interview-style probe questions for pre-testing the construct with real people, grounded in the same facet mapping and evidence. |
-
----
-
-### Behind the scenes
-
-These aren't "agents" in the LLM sense, but they're what makes the rest work cleanly.
-
-| Module | Job |
-|---|---|
-| `sanitizer` | Prompt-injection defense + flags when your construct name and definition seem to describe different things. |
-| `llm_factory` | Routes each agent to the right model (Sonnet, Opus, GPT-5.4-mini, GPT-5.2) based on the task. |
-| `llm_utils` | Wraps every LLM call with structured-output parsing, token tracking, prompt caching, and one structured `LLM_CALL` log line per call. |
-| `prompt_loader` | Loads each agent's `.md` system prompt with a shared prefix. |
-| `krippendorff` | Pure-NumPy Krippendorff's α + Cohen's κ + Spearman ρ — used by the Expert Panel for inter-rater reliability. |
-| `omega_calculator` | Pseudo-alpha (standardized alpha formula on the semantic similarity matrix). |
-| `similarity_calculator` | Sentence-transformer plagiarism detection. |
-| `checkpoint_config` | LangGraph in-memory checkpointer with all custom types pre-registered. |
-
----
-
-## Pre-calibration analytics
-
-Beyond the per-agent descriptions above, here's how the analytics tell the full picture of a scale's quality.
-
-### Synthetic inter-item correlations (Hommel & Arslan, 2024)
-
-Real scale validation needs respondent data. But before piloting, MAPIG estimates the inter-item correlation matrix from item embeddings alone:
-
-- All items go through `text-embedding-3-large`
-- Pairwise cosine similarity matrix (labeled as semantic similarity, not correlation)
-- Pseudo-alpha (semantic) + mean inter-item similarity calculated
-- Flags: `optimal_range` (0.15–0.50), `too_low` (items don't cohere), `too_high` (redundant)
-- Pairs with r > 0.75 are flagged as redundant for review
-
-### Factor structure (Pseudo-Factor Analysis)
-
-EFA on the embedding-based correlation matrix using `factor-analyzer`:
-
-| Metric | What it tells you |
-|---|---|
-| **Tucker's congruence** (`φ`) | How well factors match the expected facet structure. > 0.85 fair, > 0.95 excellent (Lorenzo-Seva & ten Berge 2006). |
-| **Factor recovery rate** | % of expected factors successfully recovered (≥ 50% of expected items load on the right factor at ≥ 0.30). |
-| **RMSR** (Root Mean Square Residual) | Lower is better. < 0.05 = good fit. |
-| **CAF** (Common-Part Accounted For) | Higher is better. > 0.70 = good. |
-| **Identifiability** | `over_identified` (typical) / `identified` / `saturated` (when n_items ≤ n_factors + 2; fit indices uninformative). |
-
-When the factor model cannot be fit (an embedding failure, or fewer than three items), these indices report **not estimable** rather than zeros, and the panel says so instead of showing a hollow "poor" verdict.
-
-**UI rendering: a CFA path diagram in the textbook style.** The PFA Panel shows your factor structure exactly the way you'd draw it on a whiteboard for a methods paper:
-
-- **`η`** (eta) ellipses for latent factors, labelled with the factor name + φ
-- **`xᵢ`** rectangles for item indicators
-- **`λ`** loading paths from η to each xᵢ (thick green for primary loadings ≥ 0.30; thin grey for cross-loadings)
-- **`εᵢ`** residual circles to the right of each item, with uniqueness `1 − λ²` shown
-- A **measurement equations** block underneath: one line per item in the form `x₁ = 0.73 · η + ε₁ (Var(ε) ≈ 0.47)`
-
-This makes the structural model interpretable at a glance — both for psychometricians (who get the standardized solution they expect) and for non-specialists (who can read what each item is "doing" in the model).
-
-The **factor sign indeterminacy** problem is handled automatically: after EFA converges, each factor column is reflected so that its dominant loading is positive (Mulaik 2010 / Lorenzo-Seva & ten Berge 2006 convention). This means loadings on `Wellbeing` items always come out positive when items measure wellbeing — no more confusing all-negative loadings just because `oblimin` picked the reflected solution.
-
-### Convergent / discriminant / cross-construct validity
-
-- **Convergent validity** (vs. an instrument measuring the same construct): higher is better, but > 0.85 is suspiciously derivative.
-- **Discriminant validity** (vs. an instrument measuring a related-but-distinct construct): lower is better, > 0.85 is a concern.
-- **Cross-construct analysis**: explicit reasoning about expected vs. estimated overlap.
-
-### Plagiarism detection
-
-Sentence-transformer-based check against known item texts in `data/known_instrument_items/`. Items > 0.85 similar to a published item are flagged.
-
-### Statistical integrity: honest numbers or none
-
-Pre-calibration statistics are only worth reporting if you can trust exactly what they are, so MAPIG holds a strict line:
-
-- **Every number carries its method.** Inline badges mark whether a value came from semantic similarity, a pre-data estimate, an LLM judge, or a synthetic pilot. Pseudo-alpha (semantic) is never dressed up as respondent reliability, and the loading-based pseudo-omega is reported separately from the PFA solution.
-- **"Not estimable" beats a plausible fake.** When a statistic cannot be computed (too few items, a degenerate matrix, an embedding failure), MAPIG reports it as not estimable instead of substituting a default like 0.5. Failed validity scoring, undefined agreement statistics, and an unfittable factor model all say so plainly.
-- **A failed analytic degrades to an empty panel, never a wrong one.** If one lane cannot run, its panel shows an honest empty state and the rest of the run finishes. You never see a fabricated correlation because one embedding call timed out.
-- **No confidence intervals without a sample.** Interval estimates appear only where a real N exists (the synthetic pilot), never bolted onto a pre-data semantic estimate.
-
-### Hardening for shared use
-
-- **Optional API-key gate** on the generation endpoints, a no-op when unset, for cost-abuse protection.
-- **Concurrency cap** that returns `429` when every slot is busy, so a burst of runs cannot exhaust the serverless budget.
-- **A wall-clock ceiling on evidence retrieval**, so a slow academic search cannot starve item generation downstream.
-- **Honest cost accounting**: per-model token counts and USD costs land in the audit trail from a single static rate table.
-
----
-
-## LLM allocation & cost
-
-MAPIG is deliberately stingy with expensive models. Cheap models do the volume work; quality-critical agents always get Sonnet or better.
-
-| Agent | Default model | With `use_chatgpt_critics` toggle | Why this model |
-|---|---|---|---|
-| Facet Mapper | Claude Sonnet 4.5 | Same | Construct decomposition needs reasoning. |
-| Item Writer | Claude Sonnet 4.5 | Same (always Sonnet) | Quality-critical, never downgraded. |
-| Validator | Sonnet 4.5 → Opus 4.6 (smart escalation) | GPT-4o on critic-toggle | Sonnet is fast & cheap; Opus catches what Sonnet misses on retry. |
-| Linguistic Reviewer | Claude Sonnet 4.5 | GPT-4o | Nuanced language judgments. |
-| Bias Reviewer | **GPT-5.4-mini** | GPT-4o | Fairness signals don't need a flagship model; 20× cheaper. |
-| Content Reviewer | Claude Sonnet 4.5 | GPT-4o | Construct fidelity is reasoning-heavy. |
-| Critic | **GPT-5.4-mini** | GPT-4o | 90% rule-based (zero tokens); LLM only for borderline. |
-| Meta Editor | Claude Sonnet 4.5 | Same | Surgical editing demands precision. |
-| Persona Validator | **GPT-5.4-mini** | Same | Multiple persona calls; cost-controlled. |
-| Expert Panel (× 3) | **GPT-5.4-mini** | Same | 3 + 3 = up to 6 calls; cost-controlled. |
-| Correlation Estimator | OpenAI embeddings (`text-embedding-3-large`) | Same | Unified with PFA so adjacent statistics share one embedding space. |
-| PFA Estimator | OpenAI embeddings (`text-embedding-3-large`) | Same | Higher-quality embeddings for factor analysis. |
-| Instrument Searcher | Perplexity `sonar-pro` (academic mode) | Same | Built for citations. |
-| Validity Scorer | GPT-5.2 (high reasoning) | Same | Dual-direction LLM-as-judge benefits from strong reasoning. |
-
-### Cost optimizations
-
-- **Smart validation tier**: Sonnet on attempt 1, Opus only on retries (~80% savings on items that pass first try).
-- **Rule-based critic**: ~90% of accept/revise decisions use 0 LLM tokens.
-- **Prompt caching**: Claude system prompts are cached (50% input cost reduction on Anthropic).
-- **Smart comment filtering**: Meta-editor only sees severity ≥ 3 comments (40–60% token reduction).
-- **Abbreviated payloads**: Reviewers receive a stripped UserRequest (~60% smaller than full).
-- **Selective regeneration**: Only failed items are regenerated, never the whole batch.
-- **Capped over-generation**: Item writer adds ≤ 5 extras (default factor 1.3, hard cap), not 2× — keeps validation cost bounded.
-
-**Typical run cost** (10 items, 1–2 revision rounds, expert panel + analytics): **$0.80–$1.50**.
-
----
-
-## Observability & audit trail
-
-Every step of the pipeline emits structured log lines that are grep-friendly in Vercel logs or your terminal:
-
-| Log prefix | What it tells you |
-|---|---|
-| `STEP_START` / `STEP_END` | Every node's start and end with elapsed time. |
-| `LLM_CALL agent=X provider=Y model=Z elapsed=Ts input_tokens=N output_tokens=M cache_read=K schema=S status=ok\|fallback\|fail` | Every LLM invocation. p50/p99 latency, cache hit rate, schema validation success/failure are all derivable. |
-| `VALIDATOR_FAIL_DETAIL item_idx=N attempt=K weighted=X correspondence=… distinctiveness=… clarity=… specificity=… low_dims=[…]` | Per-failed-item diagnostics. |
-| `VALIDATION_RETRY_TRIGGER attempt=K/3 failed_items=[…] failed_scores=[…] reason=below_threshold` | Why a regen cycle fired. |
-| `VALIDATOR_MODEL_ESCALATION attempt=K from=Sonnet to=Opus reason=…` | Smart-validation tier transitions. |
-| `CRITIC_DECISION iteration=K mode=strict\|thorough\|final path=rule_based\|llm decision=accept\|revise severities={…} reason=…` | Every critic decision with full context. |
-| `STAGNATION_CHECK iteration=K jaccard=X threshold=0.7 fired=…` | Why the stagnation safety net did or didn't trip. |
-| `RULE_BASED_FAST_PATH …` | Fired when the rule-based critic falls through to the LLM. |
-| `PFA_EMBED` / `PFA_COSINE_MATRIX` / `PFA_EFA_SOLVER` / `PFA_LOADINGS_RAW` / `PFA_SIGN_ALIGNMENT` / `PFA_TUCKER` / `PFA_RETENTION` / `PFA_VERDICT` | Full PFA stage-by-stage trace. |
-| `EXPERT_PANEL start n_items=N debate_enabled=… time_budget=…s` / `EXPERT_PANEL_DEGRADED` / `EXPERT_PANEL_PARTIAL` | Expert panel lifecycle and graceful-degradation events. |
-| `PERSONA_VALIDATOR start` / `PERSONA_TRUNCATED` / `PERSONA_VALIDATOR_PARTIAL` | Persona stage diagnostics. |
-| `COMPARISON_PHASE start/done` + sub-step timings (`COMPARISON_SEARCH_INSTRUMENTS`, `COMPARISON_CONVERGENT_VALIDITY`, `COMPARISON_PLAGIARISM_CHECK`) | Where time is spent in the analytics phase. |
-
-### Audit metadata in `FinalOutput`
-
-Every run produces:
-
-- `audit.thread_id`, `audit.run_id`, `audit.timestamp_utc`
-- `audit.iteration_count`, `audit.stop_reason`
-- Per-model token counts: `opus_tokens_used`, `sonnet_tokens_used`, `openai_tokens_used`, etc.
-- Per-model cost in USD: `opus_cost`, `sonnet_cost`, `openai_cost`, `chatgpt_cost`, `total_cost`
-- Cache metrics: `cache_read_tokens`, `cache_savings_usd`
-- Quality flags: `force_accepted_below_threshold`, `forced_scores`, `warnings` (e.g., construct/definition mismatch)
-- `iteration_history`: snapshot of every reviewer's comments per iteration (preserved across the loop, not lost)
-
----
+- The item number counts the items for each facet. It runs from 2 to 50, and the default is 5.
+- A run writes at most 50 items in total. Above that limit every facet gets the same lower number, and the audit record carries a warning. Four facets with 20 requested items each get 12 each.
+- A construct with several facets gets at least `min_items_per_facet` items for each facet. The default is 3. This minimum goes before your requested number. The limit of 50 goes before the minimum, and the audit record then carries a warning.
+- No facet gets more items than the number set for the run. If too few good items are left for a facet, the audit record names the facet that is short.
+- A single-factor construct gets the number you ask for.
 
 ## Getting started
 
-### 1. Install dependencies
+You need Python 3.11 or 3.12, Node.js 20.9 or later and Git.
+
+### Quick start
+
+These commands start MAPIG in mock mode. It needs no keys and costs nothing.
 
 ```bash
-# Backend (Python via Poetry — or pip + requirements.txt)
-poetry install
-
-# Frontend (Next.js)
-npm install
+git clone https://github.com/llewellynvz/mapig-multi-agent-psychometric-item-generator.git
+cd mapig-multi-agent-psychometric-item-generator
+python3 -m venv venv
+venv/bin/python -m pip install -r requirements.txt
+npm ci
+APP_MODE=mock SEARCH_PROVIDER=local venv/bin/python run_dev.py
 ```
 
-### 2. Configure environment
+Open `http://localhost:3000`, fill in the four inputs and start a run. The API documentation is at `http://localhost:8000/docs`. Press Ctrl+C in the terminal to stop both servers.
 
-Create `.env` in the repo root:
+On Windows, create the environment with `python -m venv venv` and use `venv\Scripts\python` in place of `venv/bin/python`. In PowerShell, run `$env:APP_MODE = "mock"` and `$env:SEARCH_PROVIDER = "local"` before you start `run_dev.py`. Open a new terminal before you switch to another mode. Values set in the terminal win over the `.env` file.
+
+[AGENT-READ.md](./AGENT-READ.md) holds the same steps in a form that a coding assistant can follow.
+
+### Choose how to run MAPIG
+
+| Mode | What runs | What you need | Cost | Use |
+|---|---|---|---|---|
+| Mock | Fixed stub answers | Nothing | None | Trying the interface and testing the code, never for research items |
+| Local | Every model on your computer through Ollama, and literature search in OpenAlex | Ollama and two downloaded models | None | Drafting items without paid services |
+| Paid | Claude writes and checks items, and OpenAI runs helper agents and embeddings | An OpenAI key and an Anthropic or OpenRouter key | Charged by the providers | The full pipeline with commercial models |
+
+In paid mode your construct text and items go to the model and search providers. In local mode only the literature search goes online. The development server also downloads the page fonts from Google.
+
+### Local mode
+
+1. Install the packages as in the quick start. Install [Ollama](https://ollama.com).
+2. Get the two models.
+
+   ```bash
+   ollama pull gemma4:e2b
+   ollama pull embeddinggemma
+   ollama create gemma4-e2b-mapig -f ollama/Modelfile
+   ```
+
+   The Modelfile sets a context window of 32,768 tokens. Without it, Ollama can cut long prompts short without an error.
+3. Start Ollama, start MAPIG with `venv/bin/python run_dev.py` and open `http://localhost:3000`.
+4. Open **API & models** in the top bar, choose local models, save and restart MAPIG.
+
+An earlier revision of local mode was tested on Windows 11 with an 8 GB laptop GPU and 96 GB of memory. One run took about 7 minutes with `gemma4-e2b-mapig` and about 35 minutes with a 12B model.
+
+<details>
+<summary>Local mode settings and behaviour</summary>
+
+To set local mode by hand, add one line to a file named `.env` in the main folder of the repository.
 
 ```env
-# Mode
-APP_MODE=claude                 # or "openai" or "mock"
-
-# Model providers
-CLAUDE_API_KEY=sk-ant-...
-OPENAI_API_KEY=sk-...
-
-# Web search
-SEARCH_PROVIDER=perplexity      # or "local" or "hybrid"
-PERPLEXITY_API_KEY=pplx-...
-PERPLEXITY_DOMAIN_FILTER=doi.org,psycnet.apa.org,link.springer.com,sciencedirect.com,onlinelibrary.wiley.com,tandfonline.com,journals.sagepub.com,academic.oup.com,cambridge.org
+LOCAL_LLM_BASE_URL=http://127.0.0.1:11434/v1
 ```
 
-#### Frontend API configuration
+This setting switches MAPIG to `APP_MODE=claude`, `SEARCH_PROVIDER=openalex` and `AZURE_TEST_OVERRIDE=false`, and it blanks every paid key and paid service address for that run. The backend log names each setting it changed. It also warns when the address points to another computer.
 
-The browser resolves the backend base URL in `src/lib/api.ts`:
+If Ollama is closed or a model is missing, MAPIG starts but refuses to run, and **API & models** says what is missing. Local mode runs one generation at a time. It turns off automatic reloading because a reload would stop a long run.
 
-| Setting | Browser calls |
-| --- | --- |
-| `NEXT_PUBLIC_API_PROXY=1` | `/api/mapig/*` (same-origin Next.js proxy, see below) |
-| `NEXT_PUBLIC_API_URL=<url>` | `<url>/v1/*` (an empty value means same-origin) |
-| neither, on a Vercel build | same-origin `/v1/*` (rewritten to the Python function by `vercel.json`) |
-| neither, locally | `http://localhost:8000/v1/*` |
-
-`NEXT_PUBLIC_*` values are inlined into the browser bundle at build time, so rebuild after changing them.
-
-**Using `MAPIG_API_KEY` (optional API-key gate).** The backend rejects `/v1/*` generation, status and evaluation calls without a matching `X-API-Key` header when `MAPIG_API_KEY` is set. The browser never holds the key, so enable the server-side proxy:
-
-```env
-MAPIG_API_KEY=some-long-random-string   # server-only; never NEXT_PUBLIC_*
-NEXT_PUBLIC_API_PROXY=1                 # browser -> /api/mapig/* (Next.js route handler)
-MAPIG_BACKEND_URL=http://localhost:8000 # server-only; where the proxy forwards to
-```
-
-The proxy (`src/app/api/mapig/[...path]/route.ts`) forwards only `/v1/*` and `/healthz`, adds `X-API-Key`, passes through `X-Thread-ID`, the query string, status and body, streams the SSE progress feed unbuffered, and cancels the backend request if the browser disconnects. `MAPIG_BACKEND_URL` defaults to `NEXT_PUBLIC_API_URL`, then `https://$VERCEL_URL` on Vercel, then `http://localhost:8000`.
-
-### 3. Run locally
-
-```bash
-npm run dev      # runs Next.js (port 3000) + uvicorn backend (port 8000) together
-```
-
-The app is available at `http://localhost:3000`. API docs at `http://localhost:8000/docs`.
-
-### 4. Mock mode (for development without API costs)
-
-```bash
-APP_MODE=mock SEARCH_PROVIDER=local npm run dev
-```
-
-The full pipeline runs end-to-end with deterministic stub responses — perfect for UI development or running the Playwright E2E.
-
----
-
-## Testing (unit + Playwright E2E)
-
-### Backend unit tests
-
-```bash
-pytest                    # full suite (~280 tests)
-pytest -W error           # zero-warning gate (treat warnings as errors)
-pytest tests/test_smoke.py -v   # end-to-end mock-mode pipeline test
-```
-
-### Frontend type-check, lint + build
-
-```bash
-npm run type-check
-npm run lint              # ESLint 9 flat config (eslint.config.mjs, eslint-config-next)
-npm run build
-npm test                  # Vitest component tests
-```
-
-`next lint` was removed in Next.js 16, so `npm run lint` calls `eslint .` directly. The config extends `eslint-config-next` (core-web-vitals + TypeScript), including the React Compiler rules from `eslint-plugin-react-hooks`.
-
-### Playwright end-to-end
-
-```bash
-# One-time: install Chromium binary
-npm run e2e:install
-
-# Terminal 1: start dev server in mock mode
-APP_MODE=mock SEARCH_PROVIDER=local npm run dev
-
-# Terminal 2: run the E2E
-npm run e2e
-```
-
-The single E2E spec (`tests-e2e/full-generation.spec.ts`) submits the form, waits for the streamed pipeline to complete, and asserts the major panels render (PFA, Expert, Persona, Items). It skips gracefully if the dev server isn't reachable, so it's safe to add to CI.
-
----
-
-## Repository structure
-
-```
-lmaig-langgraph/
-├── api/
-│   └── index.py                     # Vercel serverless entry → exports FastAPI `app`
-├── backend/
-│   ├── main.py                      # FastAPI: routes, SSE streaming, run registry
-│   ├── graph.py                     # LangGraph workflow: nodes, routing, state
-│   ├── schemas.py                   # All Pydantic models (UserRequest, FinalOutput, …)
-│   ├── settings.py                  # Environment configuration + feature flags
-│   ├── checkpoint_config.py         # LangGraph checkpointer with custom-type registration
-│   ├── logging_utils.py             # `step()` context manager, structured logs
-│   ├── agents/
-│   │   ├── retrieval_agent.py       # Local source search (no LLM)
-│   │   ├── web_surfer.py            # Perplexity academic search
-│   │   ├── facet_mapper.py          # Construct facet decomposition
-│   │   ├── item_writer.py           # Drafts items, over-generation
-│   │   ├── validator.py             # 4-dim scoring + smart escalation
-│   │   ├── persona_validator.py     # Cognitive-interview personas
-│   │   ├── linguistic_reviewer.py
-│   │   ├── bias_reviewer.py
-│   │   ├── content_reviewer.py
-│   │   ├── critic.py                # Adaptive thresholds + stagnation
-│   │   ├── meta_editor.py           # Surgical revision + polarity guard
-│   │   ├── pfa_pruning.py           # Iterative item pruning
-│   │   ├── pfa_estimator.py         # PFA core: EFA + sign alignment + retention
-│   │   ├── expert_panel.py          # Multi-expert face/content validity
-│   │   ├── correlation_estimator.py # Embedding-based correlations
-│   │   ├── instrument_searcher.py
-│   │   ├── validity_scorer.py
-│   │   ├── sanitizer.py             # Injection defense + coherence check
-│   │   ├── llm_factory.py           # Model routing
-│   │   ├── llm_utils.py             # Structured output + LLM_CALL logs
-│   │   └── prompt_loader.py
-│   ├── analytics/
-│   │   ├── pfa_analytics.py         # Post-final PFA report wrapper
-│   │   ├── omega_calculator.py      # Pseudo-alpha (semantic)
-│   │   ├── krippendorff.py          # IRR (α + κ) in pure NumPy
-│   │   └── similarity_calculator.py # Plagiarism (sentence-transformers)
-│   └── prompts/                     # Agent system prompts (.md)
-├── src/                             # Next.js frontend (App Router)
-│   ├── app/                         # Pages
-│   ├── components/                  # React components (shadcn/ui)
-│   │   ├── PFAPanel.tsx             # SEM-style measurement-model diagram
-│   │   ├── ExpertPanelCard.tsx
-│   │   ├── PersonaValidationCard.tsx
-│   │   ├── CorrelationPanel.tsx     # Heatmap + omega
-│   │   ├── ComparisonPanel.tsx
-│   │   ├── GeneratedItemsTable.tsx
-│   │   ├── QualityChecksPanel.tsx   # Force-accept banner + audit warnings
-│   │   └── …
-│   └── lib/
-│       ├── types.ts                 # TypeScript mirror of backend schemas
-│       ├── export.ts                # CSV / JSON / Markdown export
-│       └── …
-├── public/                          # Static assets (architecture diagram, screenshots)
-├── data/
-│   ├── approved_sources/            # Local research library
-│   └── known_instrument_items/      # For plagiarism detection
-├── tests/                           # Backend pytest (~280 tests)
-├── tests-e2e/
-│   └── full-generation.spec.ts      # Playwright E2E
-├── playwright.config.ts
-├── next.config.js
-├── vercel.json
-├── package.json
-├── pyproject.toml
-├── requirements.txt                 # Vercel-installed Python deps (mirror of pyproject)
-└── README.md
-```
-
----
-
-## Deployment (Vercel)
-
-MAPIG ships as a **single Vercel project** — Next.js at the repo root, FastAPI as serverless functions in `/api`. Same domain, no CORS configuration.
-
-### Steps
-
-1. Connect the repo to Vercel. Framework preset: **Next.js** (auto-detected).
-2. Set environment variables in the Vercel dashboard:
-
-   ```
-   CLAUDE_API_KEY=sk-ant-...
-   OPENAI_API_KEY=sk-...
-   APP_MODE=claude
-   SEARCH_PROVIDER=perplexity
-   PERPLEXITY_API_KEY=pplx-...
-   PERPLEXITY_DOMAIN_FILTER=doi.org,psycnet.apa.org,link.springer.com,sciencedirect.com,onlinelibrary.wiley.com,tandfonline.com,journals.sagepub.com,academic.oup.com,cambridge.org
-   ```
-   `NEXT_PUBLIC_API_URL` is not needed: a Vercel build defaults the browser to same-origin `/v1/*`. Set it only to point the frontend at a backend on another origin.
-3. Push to main → Vercel auto-deploys (PR previews work too).
-
-### Operational notes
-
-- **Vercel Pro plan recommended** (300s function timeout). On Hobby (10s), the pipeline will time out.
-- **Typical run**: 60–250s depending on iteration count.
-- **In-memory checkpointing**: sessions don't survive cold starts. If a session is lost, the frontend gracefully prompts to start over.
-- **API-key gate**: to use `MAPIG_API_KEY` in production, also set `NEXT_PUBLIC_API_PROXY=1` (and optionally `MAPIG_BACKEND_URL`), then redeploy. The browser then calls the Next.js proxy at `/api/mapig/*`, which adds the key server-side. This adds a second function hop per request (Next.js function -> Python function), so each run is billed for two concurrent function invocations and both are bound by the 300s limit. If Vercel Deployment Protection is enabled, the proxy's call to `https://$VERCEL_URL` is blocked; set `MAPIG_BACKEND_URL` to an unprotected (e.g. production) domain in that case.
-- **Cold-start install**: ~2s on cached wheels (Vercel caches Python packages between deploys). The runtime venv at `/tmp/_vc_deps` is rebuilt per cold start — that's standard Vercel Python behavior, not a bug.
-
----
-
-## API reference
-
-### Required input
-
-| Field | Description |
-|---|---|
-| `construct_name` | Name of the construct (e.g., `Workplace Belonging`). |
-| `construct_definition` | Operational definition. The system uses the **definition** as authoritative, not the name. |
-| `target_population` | Who will respond. |
-| `response_scale` | E.g., `5-point Likert: Strongly disagree to Strongly agree`. |
-
-### Optional input
-
-| Field | Default | Description |
+| Setting | Default in local mode | Use |
 |---|---|---|
-| `item_count` | 10 | Number of items to generate (range 2–50). |
-| `constraints` | `[]` | Additional rules. **Always combined with** the standard baseline (no double-barreled, no idioms, minimize reading level, positively keyed). |
-| `construct_exclusions` | none | What this construct is NOT — neighboring constructs. |
-| `cultural_group` | none | Triggers culturally-relevant evidence search + persona generation. |
-| `language` | English | Target language. |
-| `is_unidimensional` | true | One factor (default) vs. multi-dimensional. |
-| `approved_domains` | `[]` | Per-request academic domain allowlist for Perplexity. |
-| `exclude_sources` | `[]` | Domains to block. |
-| `human_feedback` | none | Free text from a previous round. |
-| `previous_items` | `[]` | Items from a previous round to refine. |
-| `model_provider` | `claude` | `claude` or `openai`. |
-| `use_chatgpt_critics` | false | Use GPT-4o for reviewer agents (cost comparison mode). |
-| `use_gpt52_analytics` | false | Enable GPT-5.2 reasoning models for analytics. |
+| `LOCAL_LLM_MODEL` | `gemma4-e2b-mapig` | The Ollama chat model. Build it from a Modelfile with `num_ctx 32768`. Other models are untested apart from the 12B model named above |
+| `LOCAL_EMBEDDING_MODEL` | `embeddinggemma` | The embedding model |
+| `DEDUP_THRESHOLD` | `0.913` | The duplicate cut-off for `embeddinggemma`. Recalibrate it for another embedding model |
+| `PIPELINE_TIME_BUDGET_SECS` | `14400` | The time limit in seconds for one run |
+| `LOCAL_LLM_TIMEOUT` | `900` | The time limit in seconds for one model call |
+| `LOCAL_LLM_REASONING_EFFORT` | Unset | Set `none` to turn off thinking in models that think |
+| `OPENALEX_API_KEY` | Unset | A free key raises the daily search limit |
 
-### Output structure
+</details>
 
-| Field | Description |
+### Paid mode
+
+Start MAPIG with `venv/bin/python run_dev.py`, open **API & models** and choose paid mode. The window saves your keys in `.env` and lets you pick the Claude models. Restart MAPIG after saving. Without a Perplexity key the literature search uses OpenAlex.
+
+The window works only on the computer that runs `run_dev.py`. It cannot replace a key that is set in your system settings or edit an Azure setup.
+
+<details>
+<summary>Set paid mode by hand</summary>
+
+Create `.env` in the main folder of the repository.
+
+```env
+APP_MODE=claude
+CLAUDE_API_KEY=your-key
+OPENAI_API_KEY=your-key
+SEARCH_PROVIDER=openalex
+```
+
+To search with Perplexity, set `SEARCH_PROVIDER=perplexity` and `PERPLEXITY_API_KEY`. The literature search with Perplexity uses only the domains you allow. The web form sends its own list. For direct API calls, set `PERPLEXITY_DOMAIN_FILTER` to a list such as `doi.org,psycnet.apa.org,link.springer.com`. The search for comparison instruments and their item texts can also use other websites.
+
+For OpenRouter, put its key in `CLAUDE_API_KEY` and add `CLAUDE_BASE_URL=https://openrouter.ai/api/v1`. The file `.env.example` lists more settings. Its keys are empty and its mode is `openai`, so do not copy it without changes.
+
+</details>
+
+## How the pipeline works
+
+The workflow is a LangGraph graph with 14 nodes in [`backend/graph.py`](./backend/graph.py). Lee et al. (2026) describe a related framework for generating items with several agents. The prompt of the psychometric expert draws on standard works on scale development (AERA et al., 2014; DeVellis & Thorpe, 2021; Kline, 2015).
+
+| Phase | What happens | Nodes |
+|---|---|---|
+| 1. Evidence | The input is cleaned. The retrieval agent searches `data/approved_sources`, and the literature search queries Perplexity or OpenAlex | `init_run`, `retrieve_node` |
+| 2. Mapping | The facet mapper names the facets and sets the number of items for each | `facet_mapper_node` |
+| 3. Drafting | The item writer drafts a few more items than needed. The copy check and the validator screen them, and weak items are rewritten. If every item passes, three simulated respondents rate the items | `item_writer_node`, `validation_node`, `regenerate_items_node` |
+| 4. Triple review | A linguistic, a bias and a content reviewer comment in parallel | `reviewers_fanout_node` |
+| 5. Decide and revise | The critic accepts the set or sends it to the meta editor. The loop runs for at most three rounds | `critic_node`, `meta_editor_node` |
+| 6. Pre-calibration | Near-duplicates are removed and pseudo-factor analysis drops the weakest items. Three simulated experts rate the set, and one last revision and copy check follow | `pfa_pruning_node`, `expert_panel_node`, `expert_revision_node`, `finalize_node` |
+| 7. Analytics | The similarity, factor, network and comparison analyses run in parallel. The synthetic pilot and the interview questions join them if you ask for them | `analytics_dispatch_node` |
+
+<details>
+<summary>Decision rules and default thresholds</summary>
+
+- **Extra items.** The writer drafts 1.3 times the requested number and never more than 5 extra items. It drafts no extra items for sets of 12 or more.
+- **Validation.** Each item gets a score from 1 to 10 on correspondence with the construct (weight 0.50), distinctiveness (0.25), clarity (0.15) and specificity (0.10). An item passes at a weighted score of 7.0. MAPIG rewrites the items below that score. It stops after three validation attempts, or after an earlier attempt once 150 seconds of the run have passed. With a time limit above 1800 seconds this point moves to one twelfth of the limit (20 minutes in local mode), and with a limit below 300 seconds it comes sooner.
+- **Items that never pass.** When it stops, MAPIG drops items below 5.0 and flags the remaining items below 7.0 in the audit record. It keeps an item below 5.0 only when the set or a facet would otherwise have too few items. If the validator itself fails, items that it scored before and that were not rewritten keep their score. The others stay in the set with a placeholder score of 5.0, marked as not accepted, and the audit record says that the validation failed.
+- **Reviews.** Reviewers rate each problem from 1 to 5. The meta editor receives problems rated 3 or higher.
+- **Critic.** Clear cases are decided by fixed rules, and a language model decides borderline cases only. The loop also stops when the reviewers repeat largely the same comments as in the round before (a word overlap of 0.70 or more, checked from the third review on). Problems can then remain open, so read the review record in the downloaded file.
+- **Duplicates.** Two items with an embedding similarity above 0.85 count as duplicates (0.913 with the default embedding model of local mode), and one is dropped. MAPIG keeps a near-duplicate only when its facet would otherwise fall below the minimum.
+- **Reverse-keyed items.** All items are positively keyed. MAPIG does not follow a request for reverse-keyed items. If the writer labels an item as reverse-keyed all the same, MAPIG resets the label, and the audit record says how many items this concerns so that you can check their wording.
+- **Bias types.** The bias reviewer looks for construct, linguistic, cultural reference, socioeconomic, context access, protected attribute and intersectional bias.
+
+</details>
+
+## Statistics and quality checks
+
+Every statistic is computed before any respondent has answered an item. Badges in the interface show the method behind the values. When a statistic cannot be computed, MAPIG reports it as not estimable and fills in no default.
+
+| Check | What it estimates | Source | Limits |
+|---|---|---|---|
+| Item similarity and pseudo-alpha | How close the item wordings are, measured by the cosine similarity of text embeddings. Pseudo-alpha applies the standardised alpha formula to that matrix | Hommel and Arslan (2025), Clark and Watson (1995) | These are not correlations between answers. MAPIG uses general embeddings and not the model that Hommel and Arslan trained, so their accuracy figures do not apply here. The band of 0.15 to 0.50 for mean similarity is borrowed from inter-item correlations as a rule of thumb |
+| Pseudo-factor analysis | Factor loadings, congruence, recovery and fit in the similarity matrix | Varrasi et al. (2026), Suárez-Álvarez et al. (2026), Lorenzo-Seva and ten Berge (2006), Lorenzo-Seva et al. (2011) | The target structure is the one the facet mapper proposed. High recovery shows that the items follow that plan, and it is no evidence of construct validity. It needs at least 3 items |
+| Network analysis | Item communities and pairs of items that overlap | Golino and Epskamp (2017), Christensen et al. (2023) | This network rests on embeddings and needs at least 4 items. The synthetic pilot adds a second network from simulated answers |
+| Expert panel | Face and content judgement and the agreement between raters | Krippendorff (2018) | The three experts are language model roles and not people |
+| Persona check | Items that different respondents may understand differently | Adapted from Keane and McNaughton (2026) | The personas are simulated. See the note on its threshold below |
+| Convergent and discriminant comparison | Similarity between your items and two published instruments | Heuristic in MAPIG | It is no validity coefficient. It needs published item texts from a Perplexity search or the GPT-5.2 analytics option. Without Perplexity the instruments come from a short built-in list |
+| Synthetic pilot (optional) | Cronbach's alpha, omega, parallel analysis, KMO and Bartlett's test on simulated answers | Classical test statistics | The answers come from 50 simulated respondents. Use it to sort items and never as sample evidence |
+
+The persona check flags an item when the standard deviation of its ratings reaches 2. When all three default personas answer on the scale of 1 to 5, the largest possible value is 1.89, so the flag cannot appear. Compare the persona ratings yourself, or set `PERSONA_VALIDATOR_DISAGREEMENT_THRESHOLD=1`.
+
+<details>
+<summary>Factor and network statistics in detail</summary>
+
+| Statistic | Meaning and cut-off used |
 |---|---|
-| `final_items[]` | Generated items with text, rationale, evidence citations, validation scores. |
-| `audit` | Thread/run IDs, iteration count, stop reason, cost breakdown, model info, warnings. |
-| `correlation_matrix` | Pairwise semantic similarities + pseudo-alpha + redundancy flags. |
-| `pfa_result` | Factor structure: loadings, congruence, recovery, fit verdict. |
-| `expert_consensus` | Per-expert verdicts, IRR (Krippendorff's α + Cohen's κ), dissent flags, consensus revisions. |
-| `persona_validation` | Persona descriptors, ratings, cognitive-interview interpretations, ambiguity flags. |
-| `comparison_instruments[]` | Convergent + discriminant published instruments. |
-| `convergent_validity_score` | 0.0–1.0. |
-| `cross_construct_analysis` | Discriminant validity + construct-pair reasoning. |
-| `plagiarism_flags` | Items flagged for similarity to known instruments. |
-| `linguistic_feedback` / `bias_feedback` / `content_feedback` | All reviewer comments preserved across iterations. |
-| `iteration_history[]` | Per-iteration snapshot of all reviewer comments. |
+| Tucker's congruence | Agreement between the estimated loadings and the expected pattern. From 0.85 to 0.94 the similarity is fair, and above 0.95 two factors can be considered equal (Lorenzo-Seva & ten Berge, 2006). MAPIG labels the upper band excellent and starts it at 0.95 |
+| Factor recovery | Share of facets where at least half of the items load highest on their own factor with a loading of 0.30 or more |
+| RMSR | Average size of the residuals. Below 0.05 counts as good |
+| CAF | Common part accounted for by the factors (Lorenzo-Seva et al., 2011). MAPIG reports the value and applies no cut-off |
+| Pseudo-omega | Consistency estimated from the loadings. It is reported apart from pseudo-alpha |
+| Identifiability | Based on the degrees of freedom of the factor model. A `saturated` model reproduces the matrix by design, so its fit values carry no information |
+| Redundant pairs | Item pairs with a similarity above 0.75, or a weighted topological overlap of 0.25 or higher |
+| Agreement | Krippendorff's alpha on the experts' verdicts. A warning appears below 0.60 |
 
-### Endpoints
+- MAPIG applies these cut-offs to similarity matrices as rules of thumb. The published ones were developed for data from respondents.
+- The factor analysis uses oblimin rotation. It falls back to unrotated principal components when that fails. Factor order and sign are arbitrary in this method, so MAPIG aligns both before it scores the solution (Mulaik, 2010).
+- A convergent similarity above 0.85 is flagged because the items may be too close to the published instrument.
+- Confidence intervals appear only in the synthetic pilot because no other analysis has a sample.
+- If one analysis fails, its panel stays empty and the rest of the run finishes.
+
+</details>
+
+## Copy check and the encrypted library
+
+MAPIG compares new items with published items in two ways. Both checks are off in mock mode.
+
+- **Wording.** During the run, an item whose text is 0.80 or more similar to an item in the published library is rewritten up to two times. A last check removes any match that is left and adds a warning to the audit record.
+- **Meaning.** After the run, items with an embedding similarity of 0.75 or more to a known scale are flagged. This check covers only the few scales in `data/known_instrument_items.py`, and only when one of them fits your construct.
+
+The library ships encrypted as `data/published_item_library.json.enc` because the item texts are copyrighted. To use it, set `PUBLISHED_LIBRARY_KEY` in `.env`. The key is not public. Without it the wording check logs a warning and checks nothing.
+
+You can use your own library instead. Save it as `data/published_item_library.json` and list the item texts under each scale name. MAPIG then uses this file and ignores the encrypted one.
+
+```json
+{"Scale name": ["First item text", "Second item text"]}
+```
+
+The file works without encryption. To encrypt it for sharing, delete the shipped encrypted file and run `venv/bin/python -m scripts.encrypt_item_library`. The script creates a key and saves it in `.env`.
+
+**These checks do not guarantee that an item is original.** They know only the scales they are given. Compare the final items with the main published scales for your construct yourself.
+
+## Models, cost and audit trail
+
+| Agents | Default model | Setting |
+|---|---|---|
+| Facet mapper, item writer, linguistic reviewer, content reviewer, meta editor | `claude-sonnet-4-6` | `CLAUDE_MAIN_MODEL` |
+| Validator | `claude-sonnet-4-6` first, then `claude-opus-4-6` for retries | `CLAUDE_MAIN_MODEL`, `VALIDATOR_MODEL` |
+| Bias reviewer, critic, personas, expert panel, synthetic respondents | `gpt-5.4-mini` | `AUX_OPENAI_MODEL` |
+| Three reviewers and critic when the critic option is on | `gpt-5.2` | `CHATGPT_CRITIC_MODEL` |
+| Comparison judge when the analytics option is on | `gpt-5.2` | Fixed |
+| Similarity and factor analysis | `text-embedding-3-large` | `EMBEDDING_MODEL`, `PFA_EMBEDDING_MODEL` |
+| Literature search with Perplexity | `sonar-pro` | `PERPLEXITY_MODEL` |
+
+The critic option (`use_chatgpt_critics`) is on by default in the web form and off by default in the API. In local mode one Ollama chat model and one embedding model do all of this work.
+
+**Cost.** One paid run with 2 items in total cost about 0.36 USD in December 2026 with an earlier revision. Cost grows with the number of items and facets. The results of a paid run show its cost in US dollars. MAPIG uses the amount that OpenRouter bills, or the list prices of 21 December 2026 in [`backend/pricing.py`](./backend/pricing.py). The total covers the writing, review and check calls. It leaves out search, embeddings and the analytics calls. A billed call whose reply was cut off, filtered or not usable can be missing from the total for any agent, so the reported cost can be too low. A warning marks the total as partial when a model has no known price.
+
+**Audit trail.** Every run returns an audit record with the run identifiers, the time, the number of rounds, the stop reason, the validation attempts and the cost for each group of models. It names the models that scored the items, the embedding model and the tokens used by each model that wrote, reviewed or checked items. It also lists warnings, for example for the run limit, items without a validator score, removed copies or a partial cost. The backend log adds one `LLM_CALL` line for each structured agent call. That line names the agent, the model, the time and the token counts. For the validator the token total stands in a separate line that starts with `Validated`.
+
+## Reproducibility and limitations
+
+- **What was tested.** This version passed its automated tests, and a complete run with local models was done on Linux during its preparation. It has not yet been run with paid models, deployed on Vercel or tested on Windows. The paid cost and the Windows run times on this page come from an earlier revision.
+- **Generated items vary.** The same input can give different items on each run because model answers and search results vary. The default temperature of 0.2 lowers this variation and does not remove it. Newer Claude models receive no temperature at all.
+- **Fixed parts.** Mock mode returns the same result each time. Network communities and simulated traits use a fixed random seed.
+- **Models are retired.** Commit `c542278` holds the revision used for the benchmark study. Its default Claude model, `claude-sonnet-4-5`, was retired by its provider on 30 November 2026, so a rerun needs a newer model.
+- **Record your settings.** The result names the mode, the embedding model and the models that wrote, reviewed and checked the items. It does not name the models behind the evidence search, the synthetic pilot, the interview questions or the optional GPT-5.2 scoring. Keep the backend log, the commit and your model settings with the exported JSON file.
+- **Simulated judgement is not human judgement.** The reviewers, experts, personas and respondents are language models and can share the same blind spots. Have subject experts review the items, and test them with people from the target population.
+
+| Folder | Content | Status |
+|---|---|---|
+| [`tier2_benchmark/`](./tier2_benchmark/FINDINGS.md) | Replication benchmark on the published items of the SWLS, Grit-S, UWES-9 and Copenhagen Burnout Inventory, with scripts, saved outputs and a report | The results date from 28 September 2026 and an earlier revision. The scripts hold fixed paths that you must change before you run them |
+| [`tier3/`](./tier3/PROTOCOL.md) | Protocol, rubric and pilot forms for blinded expert ratings of generated and published items | Ratings are not included |
+| [`data/benchmarks/`](./data/benchmarks/README.md) | Five items from each of five published scales. The evaluation page at `/evaluation` uses them | The improvement figures on that page compare with a fixed reference and not with a measured run |
+
+## Reference
+
+<details>
+<summary>Configuration</summary>
+
+MAPIG reads these settings from the environment or from `.env`. An unknown `APP_MODE` or text in place of a number stops `run_dev.py` with a message that names the setting. An unknown `SEARCH_PROVIDER` does not stop it, and MAPIG then uses only the evidence in `data/approved_sources`.
+
+| Setting | Default | Use |
+|---|---|---|
+| `APP_MODE` | `mock` | `mock`, `claude`, `openai` or `azure` |
+| `CLAUDE_API_KEY`, `OPENAI_API_KEY` | Unset | Keys for paid mode |
+| `CLAUDE_BASE_URL` | Unset | Address of OpenRouter if you use it for Claude |
+| `OPENAI_TEMPERATURE` | `0.2` | Leave it empty for models that accept only their own default |
+| `SEARCH_PROVIDER` | `perplexity` | `perplexity`, `openalex`, `local` or `hybrid`. The first and last need a Perplexity key |
+| `PERPLEXITY_DOMAIN_FILTER` | Empty | Domains for the literature search with Perplexity. The web form sends its own list |
+| `PIPELINE_TIME_BUDGET_SECS` | `1800` | Time limit for one run. On Vercel it is always 300 |
+| `DEDUP_THRESHOLD` | `0.85` | Similarity that marks two items as duplicates |
+| `DERIVATIVE_GUARD_THRESHOLD` | `0.80` | Text similarity that marks an item as a copy |
+| `PLAGIARISM_SIMILARITY_THRESHOLD` | `0.75` | Embedding similarity that flags an item after the run |
+| `PUBLISHED_LIBRARY_KEY` | Unset | Key for the encrypted item library |
+| `EXPERT_PANEL_ENABLED` | `true` | Turns the simulated expert panel on or off |
+| `PERSONA_VALIDATOR_PERSONAS` | `3` | Number of personas. Use 0 to turn the check off |
+| `PERSONA_VALIDATOR_DISAGREEMENT_THRESHOLD` | `2` | Standard deviation that flags an item |
+| `SYNTHETIC_PILOT_ENABLED` | `false` | Turns the synthetic pilot on |
+| `SYNTHETIC_N_RESPONDENTS` | `50` | Simulated respondents, at most 200 |
+| `MAPIG_API_KEY` | Unset | Shared key that API calls must send. It limits cost and is no user login |
+| `CORS_ORIGINS` | Ports 3000 and 9998 on this computer | Web addresses that may call the API. Add yours if you change `FRONTEND_PORT` |
+| `BACKEND_PORT`, `FRONTEND_PORT` | `8000`, `3000` | Ports used by `run_dev.py`. If you change the first, set `NEXT_PUBLIC_API_URL` too |
+
+**How the browser finds the backend.** The page calls `http://localhost:8000` on your computer and its own site on Vercel. Set `NEXT_PUBLIC_API_URL` to use another address, or `NEXT_PUBLIC_API_PROXY=1` to send calls through `/api/mapig` on the same site. Both values are built into the page, so rebuild it after a change.
+
+**Protect the API with a key.** Set `MAPIG_API_KEY` and `NEXT_PUBLIC_API_PROXY=1`. The proxy adds the key on the server, so the browser never holds it. `MAPIG_BACKEND_URL` tells the proxy where the backend runs. The proxy forwards only run, status, evaluation, summary and health calls, and it refuses requests from other websites with status 403. If you host the page under your own web address outside Vercel, add that address to `CORS_ORIGINS`, including `https://`. It never forwards setup calls, so the **API & models** window is hidden and you set keys in `.env`.
+
+</details>
+
+<details>
+<summary>API</summary>
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /v1/generate-items-stream` | SSE-streamed generation with progress events. |
-| `POST /v1/generate-items` | Non-streamed (returns full result on completion). |
-| `GET /healthz` | Health check. |
-| `GET /v1/runs/{run_id}` | Recover an in-progress run. |
+| `POST /v1/generate-items` | Run the pipeline and return the full result |
+| `POST /v1/generate-items-stream` | Run the pipeline and stream progress as server-sent events |
+| `GET /v1/runs/{thread_id}/status` | Status of a run, and its result when it is complete |
+| `POST /v1/run-evaluation` | Compare generated items with the benchmark scales |
+| `GET /v1/performance-summary` | Timing summary of the backend |
+| `GET /healthz` | Health check |
+| `GET /v1/setup-status`, `POST /v1/setup` | Used by the **API & models** window on this computer only |
 
----
+The backend runs two generations at once, or one in local mode. It answers 429 when no place is free.
 
-## Contributing
+**Required fields.** `construct_name`, `construct_definition`, `target_population` and `response_scale`.
 
-Issues and PRs welcome for:
-- Stability fixes
-- Prompt and reviewer-quality improvements
-- UX and accessibility upgrades
-- New analytics agents (e.g., test–retest reliability simulation, DIF estimation)
-- Performance and observability enhancements
+| Optional field | Default | Use |
+|---|---|---|
+| `item_count` | `5` | Items for each facet (2 to 50) |
+| `min_items_per_facet` | `3` | Lowest number for each facet of a construct with several facets (1 to 10) |
+| `is_unidimensional` | `false` | Set `true` for a single-factor construct |
+| `constraints` | Empty | Extra writing rules. The standard rules always apply (no double-barrelled items, no idioms, low reading level, positive keying) |
+| `construct_exclusions` | None | What the construct is not. It also names the construct for the discriminant comparison |
+| `example_item`, `native_construct` | None | A style example and the construct name in another language |
+| `cultural_group`, `language` | None, `English` | Cultural context and target language |
+| `approved_domains`, `exclude_sources` | Empty | Domains for the literature search with Perplexity, and sources the search is told to avoid |
+| `human_feedback`, `previous_items` | None, empty | Your comments and the items of an earlier round |
+| `model_provider` | `claude` | `claude` or `openai` |
+| `use_chatgpt_critics` | `false` | Runs the three reviewers and the critic on `CHATGPT_CRITIC_MODEL` |
+| `use_gpt52_analytics` | `false` | Lets a GPT-5.2 judge estimate the comparison when no item texts are found |
+| `include_qualitative` | `false` | Adds open interview questions for pre-testing |
 
-## Maintainer
+| Output field | Content |
+|---|---|
+| `final_items` | Items with facet, polarity, rationale, citations and validation result |
+| `audit` | Audit record of the run |
+| `linguistic_feedback`, `bias_feedback`, `content_feedback`, `iteration_history` | Reviewer comments, in total and for each round |
+| `correlation_matrix`, `pfa_result`, `ega_semantic` | Similarity, factor and network analysis |
+| `expert_consensus`, `persona_validation` | Simulated expert and persona ratings |
+| `comparison_instruments`, `convergent_validity_score`, `cross_construct_analysis`, `plagiarism_flags` | Comparison with published instruments |
+| `synthetic_pilot`, `ega_synthetic`, `qualitative_questions` | Results of the optional steps |
 
-Created by **Prof. Llewellyn E. van Zyl, Ph.D.**
+</details>
 
-- Website: [psynalytics.com](https://www.psynalytics.com)
-- Personal: [llewellynvanzyl.com](https://www.llewellynvanzyl.com)
-- GitHub: [@llewellynvz](https://github.com/llewellynvz)
+<details>
+<summary>Deployment on Vercel</summary>
+
+MAPIG deploys as one Vercel project. Next.js serves the pages and `api/index.py` serves the FastAPI backend on the same domain.
+
+Connect the repository to Vercel with the Next.js preset, add the settings of paid mode as environment variables and deploy. `NEXT_PUBLIC_API_URL` is needed only when the backend runs on another domain.
+
+- `vercel.json` gives the backend 300 seconds for one run, so your plan must allow functions of that length. MAPIG shortens its steps when time runs out.
+- Runs are kept in memory only and do not survive a restart of the function.
+- Anyone who can open the site can start paid runs. Set `MAPIG_API_KEY` and `NEXT_PUBLIC_API_PROXY=1` to block direct API calls, and restrict access to the page itself with your host.
+- With the proxy, each run uses two functions at once. If Vercel Deployment Protection is on, set `MAPIG_BACKEND_URL` to a domain it does not protect.
+
+</details>
+
+<details>
+<summary>Tests and logs</summary>
+
+The website tests and the linter ask for a newer Node.js than MAPIG itself. Use 20.19 or later in version 20, 22.13 or later in version 22, or version 24 and above.
+
+```bash
+venv/bin/python -m pip install pytest==9.0.2
+APP_MODE=mock SEARCH_PROVIDER=local venv/bin/python -m pytest tests
+npm run type-check
+npm run lint
+npx vitest run
+npm run build
+```
+
+The same checks run on GitHub for every pull request. The browser tests behind the `e2e` script are not part of the public repository.
+
+| Log line | Content |
+|---|---|
+| `STEP_START`, `STEP_END` | Start, end and duration of each node |
+| `LLM_CALL`, `COST_UNPRICED` | Each structured model call, and a model without a known price |
+| `EVIDENCE_DEPTH`, `DERIVATIVE_GUARD` | Number of evidence passages, and results of the copy check |
+| `VALIDATOR_FAIL_DETAIL`, `VALIDATION_RETRY_TRIGGER` | Scores of failed items and the reason for a rewrite |
+| `CRITIC_DECISION`, `STAGNATION_CHECK` | Each decision to accept or revise |
+| `PFA_VERDICT`, `EXPERT_PANEL`, `PERSONA_VALIDATOR`, `COMPARISON_PHASE` | Progress of the later checks |
+
+</details>
+
+<details>
+<summary>Repository structure</summary>
+
+```text
+api/index.py             Vercel entry point for the backend
+backend/main.py          FastAPI routes and progress stream
+backend/graph.py         LangGraph workflow
+backend/schemas.py       Request and result models
+backend/settings.py      Settings and defaults
+backend/agents/          Agents, model routing, copy check, input cleaning
+backend/analytics/       Pseudo-alpha, networks, agreement, classical statistics
+backend/evaluation/      Comparison with the benchmark scales
+backend/prompts/         Prompts of the agents
+src/                     Next.js web interface
+data/approved_sources/   Local evidence library, open for your own Markdown files
+data/                    Item library, known scales, benchmark scales, style guide
+scripts/                 Library encryption and a live evaluation script
+tests/                   Backend tests
+tier2_benchmark/         Replication benchmark
+tier3/                   Expert rating protocol and forms
+docs/decisions.md        Reasons behind settings the code does not explain
+ollama/Modelfile         Local model definition
+run_dev.py               Starts the backend and the web interface together
+```
+
+</details>
+
+## How to cite
+
+Please cite the software and name the commit you used.
+
+> van Zyl, L. E. (2026). *MAPIG: Multi-agent psychometric item generator* [Computer software]. GitHub. https://github.com/llewellynvz/mapig-multi-agent-psychometric-item-generator
+
+The details of the accompanying article will be added here when they are available.
+
+## Contributors
+
+- Llewellyn van Zyl created and maintains MAPIG ([psynalytics.com](https://www.psynalytics.com), [llewellynvanzyl.com](https://www.llewellynvanzyl.com), [@llewellynvz](https://github.com/llewellynvz))
+- Leon De Beer contributed the replication benchmark, local mode, the setup window, the copy check and cost reporting
+
+Issues and pull requests are welcome on [GitHub](https://github.com/llewellynvz/mapig-multi-agent-psychometric-item-generator/issues).
 
 ## License
 
 Proprietary. Personal, academic, and internal research use is permitted. Redistribution and commercial use are not.
 
----
-
 ## References
 
-**Embedding-based correlation estimation**
-- Hommel, B. E., & Arslan, R. C. (2024). Language models accurately infer correlations between psychological items and scales from text alone. *European Journal of Psychological Assessment*. https://doi.org/10.1027/1015-5759/a000838
-
-**Multi-agent psychometric AIG**
-- Lee, P., Son, M., & Jia, Z. (2025). AI-powered automatic item generation for psychological tests: A conceptual framework for an LLM-based multi-agent AIG system. *Journal of Business and Psychology*, 1–29.
-
-**Pseudo-Factor Analysis & AI test construction**
-- Varrasi, S., Platania, G. A., Castellano, S., et al. (2026). Expanding psychometrics with pretrained language models: Evaluating pseudo-factor analysis in applied and multilingual contexts. *Methods in Psychology*, 14, 100244.
-- Suárez-Álvarez, J., He, Q., Guenole, N., & D'Urso, D. (2026). Using artificial intelligence in test construction: A practical guide. *Psicothema*, 38(1), 1–12.
-
-**Factor analysis foundations**
-- Mulaik, S. A. (2010). *Foundations of Factor Analysis* (2nd ed.). CRC Press.
-- Lorenzo-Seva, U., & ten Berge, J. M. F. (2006). Tucker's congruence coefficient as a meaningful index of factor similarity. *Methodology*, 2(2), 57–64.
-
-**Inter-rater reliability**
-- Krippendorff, K. (2018). *Content Analysis: An Introduction to Its Methodology* (4th ed.). Sage.
-
-**Scale development textbooks**
-- Kline, P. (2015). *A Handbook of Test Construction: Introduction to Psychometric Design*. Routledge.
-- DeVellis, R. F., & Thorpe, C. T. (2021). Scale development: Theory and applications. Sage publications.
-- AERA, APA, NCME. (2014). *Standards for Educational and Psychological Testing*.
-
-**Methodology**
-- Clark, L. A., & Watson, D. (1995). Constructing validity: Basic issues in objective scale development. *Psychological Assessment*, 7(3), 309–319.
+- American Educational Research Association, American Psychological Association, & National Council on Measurement in Education. (2014). *Standards for educational and psychological testing*.
+- Christensen, A. P., Garrido, L. E., & Golino, H. (2023). Unique variable analysis: A network psychometrics method to detect local dependence. *Multivariate Behavioral Research*, *58*(6), 1165–1182. https://doi.org/10.1080/00273171.2023.2194606
+- Clark, L. A., & Watson, D. (1995). Constructing validity: Basic issues in objective scale development. *Psychological Assessment*, *7*(3), 309–319. https://doi.org/10.1037/1040-3590.7.3.309
+- DeVellis, R. F., & Thorpe, C. T. (2021). *Scale development: Theory and applications* (5th ed.). Sage.
+- Golino, H. F., & Epskamp, S. (2017). Exploratory graph analysis: A new approach for estimating the number of dimensions in psychological research. *PLOS ONE*, *12*(6), e0174035. https://doi.org/10.1371/journal.pone.0174035
+- Hommel, B. E., & Arslan, R. C. (2025). Language models accurately infer correlations between psychological items and scales from text alone. *Advances in Methods and Practices in Psychological Science*, *8*(4), Article 25152459251377093. https://doi.org/10.1177/25152459251377093
+- Jena, L. K., & Pradhan, S. (2018). Conceptualizing and validating workplace belongingness scale. *Journal of Organizational Change Management*, *31*(2), 451–462. https://doi.org/10.1108/JOCM-05-2017-0195
+- Keane, D., & McNaughton, R. (2026). *Using generative AI to enhance psychometric scale development in market research*. SSRN. https://doi.org/10.2139/ssrn.7806267
+- Kline, P. (2015). *A handbook of test construction: Introduction to psychometric design*. Routledge.
+- Krippendorff, K. (2018). *Content analysis: An introduction to its methodology* (4th ed.). Sage.
+- Lee, P., Son, M., & Jia, Z. (2026). AI-powered automatic item generation for psychological tests: A conceptual framework for an LLM-based multi-agent AIG system. *Journal of Business and Psychology*, *41*(1), 71–99. https://doi.org/10.1007/s10869-025-10067-y
+- Lorenzo-Seva, U., & ten Berge, J. M. F. (2006). Tucker's congruence coefficient as a meaningful index of factor similarity. *Methodology*, *2*(2), 57–64. https://doi.org/10.1027/1614-2241.2.2.57
+- Lorenzo-Seva, U., Timmerman, M. E., & Kiers, H. A. L. (2011). The Hull method for selecting the number of common factors. *Multivariate Behavioral Research*, *46*(2), 340–364. https://doi.org/10.1080/00273171.2011.564527
+- Mulaik, S. A. (2010). *Foundations of factor analysis* (2nd ed.). CRC Press.
+- Suárez-Álvarez, J., He, Q., Guenole, N., & D'Urso, D. (2026). Using artificial intelligence in test construction: A practical guide. *Psicothema*, *38*(1), 1–12. https://doi.org/10.70478/psicothema.2026.38.01
+- Varrasi, S., Platania, G. A., Castellano, S., Ferraioli, F., Massimino, S., Vicario, C. M., Di Nuovo, S., & D'Urso, E. D. (2026). Expanding psychometrics with pretrained language models: Evaluating pseudo-factor analysis in applied and multilingual contexts. *Methods in Psychology*, *14*, 100244. https://doi.org/10.1016/j.metip.2026.100244

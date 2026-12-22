@@ -21,7 +21,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field
 
-from backend.agents.llm_utils import TokenUsage, invoke_structured_with_usage
+from backend.agents.llm_utils import TokenUsage, add_usage, invoke_structured_with_usage
 from backend.agents.prompt_loader import load_prompt
 from backend.analytics.krippendorff import (
     krippendorff_alpha,
@@ -441,7 +441,7 @@ def run_expert_panel(
         len(items), debate_enabled, partial_mode,
         f"{time_budget_seconds:.1f}s" if time_budget_seconds is not None else "unbounded",
     )
-    total_usage = TokenUsage(model_name="expert_panel")
+    total_usage = TokenUsage()
 
     roles: List[Tuple[ExpertRole, str]] = [
         ("psychometric", "Psychometric Expert"),
@@ -484,9 +484,7 @@ def run_expert_panel(
             try:
                 ev, usage = fut.result()
                 round1_results.append(ev)
-                total_usage.input_tokens += usage.input_tokens
-                total_usage.output_tokens += usage.output_tokens
-                total_usage.total_tokens += usage.total_tokens
+                total_usage = add_usage(total_usage, usage)
             except Exception as e:
                 role = futures[fut]
                 failed_round1_roles.append(f"{role}:{type(e).__name__}")
@@ -532,9 +530,7 @@ def run_expert_panel(
                 try:
                     new_ev, usage = fut.result()
                     debate_results.append(new_ev)
-                    total_usage.input_tokens += usage.input_tokens
-                    total_usage.output_tokens += usage.output_tokens
-                    total_usage.total_tokens += usage.total_tokens
+                    total_usage = add_usage(total_usage, usage)
                 except Exception as e:
                     orig = futures2[fut]
                     logger.warning(

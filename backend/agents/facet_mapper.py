@@ -19,6 +19,15 @@ from backend.settings import settings
 logger = logging.getLogger("lmaig.facet_mapper")
 
 
+def _single_facet(request: UserRequest) -> FacetDefinition:
+    return FacetDefinition(
+        facet_name=request.construct_name,
+        facet_description=request.construct_definition or f"Core dimension of {request.construct_name}",
+        exclusions="Not related constructs or sub-constructs",
+        target_item_count=request.item_count,
+    )
+
+
 def map_facets(
     request: UserRequest,
     evidence: List[EvidenceChunk],
@@ -43,14 +52,7 @@ def map_facets(
         # Return a single-facet unidimensional mapping covering all requested items
         return FacetMapperResponse(
             is_unidimensional=True,
-            facets=[
-                FacetDefinition(
-                    facet_name=request.construct_name,
-                    facet_description=request.construct_definition or f"Core dimension of {request.construct_name}",
-                    exclusions="Not related constructs or sub-constructs",
-                    target_item_count=request.item_count,
-                )
-            ],
+            facets=[_single_facet(request)],
             theoretical_basis=f"Mock facet mapping for {request.construct_name}",
         ), TokenUsage()
 
@@ -76,32 +78,16 @@ def map_facets(
         agent_name="facet_mapper",
         model_provider=request.model_provider,
     )
-
-    # Post-validation: ensure item counts sum to requested total
-    total_allocated = sum(f.target_item_count for f in resp.facets)
-    if total_allocated != request.item_count:
-        logger.warning(
-            "FACET_MAPPER item_count_mismatch allocated=%d requested=%d — adjusting",
-            total_allocated, request.item_count,
-        )
-        # Adjust: distribute difference across facets
-        diff = request.item_count - total_allocated
-        if diff > 0:
-            # Under-allocated: add to first facets
-            for i in range(diff):
-                resp.facets[i % len(resp.facets)].target_item_count += 1
-        elif diff < 0:
-            # Over-allocated: subtract from last facets
-            for i in range(abs(diff)):
-                idx = len(resp.facets) - 1 - (i % len(resp.facets))
-                if resp.facets[idx].target_item_count > 1:
-                    resp.facets[idx].target_item_count -= 1
+    if request.is_unidimensional and len(resp.facets) > 1:
+        logger.warning("FACET_MAPPER_SINGLE_FACTOR requested: %d mapped facets replaced by one", len(resp.facets))
+        resp = resp.model_copy(update={"is_unidimensional": True, "facets": [_single_facet(request)]})
 
     logger.info(
-        "FACET_MAPPER done construct=%s facets=%d unidimensional=%s basis=%s",
+        "FACET_MAPPER done construct=%s facets=%d unidimensional=%s names=%s basis=%s",
         request.construct_name,
         len(resp.facets),
         resp.is_unidimensional,
+        [f.facet_name for f in resp.facets],
         resp.theoretical_basis[:60],
     )
 

@@ -6,7 +6,7 @@ import time
 import warnings
 from typing import Dict, List, Optional, Tuple
 
-from backend.agents.llm_utils import TokenUsage, _extract_token_usage, strip_code_fence
+from backend.agents.llm_utils import TokenUsage, _extract_token_usage, chat_model_name, strip_code_fence, with_usage
 from backend.agents.prompt_loader import load_prompt
 
 def _detect_identical_scores(validations: List[ItemValidation]) -> bool:
@@ -269,6 +269,7 @@ def validate_items(
         "VALIDATOR start items=%d attempt=%d smart_validation=%s",
         len(items), attempt, smart,
     )
+    usage, used_fallback = TokenUsage(), False
     try:
         system_prompt = load_prompt("validator.md")
 
@@ -299,26 +300,22 @@ def validate_items(
             model = get_azure_test_chat_model(
                 settings.AZURE_FRONTIER_DEPLOYMENT, AZURE_CLIENT_TIMEOUT_SECONDS
             )
-            model_name = settings.AZURE_FRONTIER_DEPLOYMENT
         elif attempt >= 2:
             # Retry: Opus with higher temperature to force score differentiation.
-            model = get_claude_chat_model(model="claude-opus-4-6", temperature=0.5)
-            model_name = "claude-opus-4-6"
+            model = get_claude_chat_model(model=settings.VALIDATOR_MODEL, temperature=0.5)
             # Surface Sonnet → Opus transition explicitly in logs so we can
             # measure how often the smart_validation tier escalates.
             logger.info(
-                "VALIDATOR_MODEL_ESCALATION attempt=%d from=claude-sonnet-4-5 "
-                "to=claude-opus-4-6 reason=retry_after_failure",
-                attempt,
+                "VALIDATOR_MODEL_ESCALATION attempt=%d from=%s to=%s reason=retry_after_failure",
+                attempt, settings.CLAUDE_MAIN_MODEL, settings.VALIDATOR_MODEL,
             )
         elif _use_smart_validation():
             # Smart validation: Sonnet for first attempt
-            model = get_claude_chat_model(model="claude-sonnet-4-5")
-            model_name = "claude-sonnet-4-5"
+            model = get_claude_chat_model(model=settings.CLAUDE_MAIN_MODEL)
         else:
             # Smart validation disabled: use default Opus
-            model = get_claude_chat_model(model="claude-opus-4-6")
-            model_name = "claude-opus-4-6"
+            model = get_claude_chat_model(model=settings.VALIDATOR_MODEL)
+        model_name = chat_model_name(model)
 
         logger.info(
             "VALIDATOR model_selected=%s attempt=%d smart_validation=%s items=%d",
@@ -379,9 +376,9 @@ def validate_items(
         if isinstance(response, dict) and "parsed" in response and "raw" in response:
             result = response["parsed"]
             raw_message = response["raw"]
+            usage = _extract_token_usage(raw_message, model_name)
 
             # If structured parsing failed, try JSON fallback with field fixups
-            used_fallback = False
             if result is None:
                 logger.info(
                     "VALIDATOR structured output parsed=None, attempting JSON fallback. "
@@ -390,11 +387,8 @@ def validate_items(
                 )
                 result = _fallback_parse_validation(raw_message)
                 used_fallback = True
-
-            usage = _extract_token_usage(raw_message, model_name)
         else:
             # Fallback: no raw message available (older LangChain behavior)
-            used_fallback = False
             result = response
             usage = TokenUsage(model_name=model_name)
 
@@ -500,4 +494,4 @@ def validate_items(
 
     except Exception as e:
         logger.error(f"Validation failed: {e}", exc_info=True)
-        raise RuntimeError(f"Validation agent failed: {e}") from e
+        raise with_usage(RuntimeError(f"Validation agent failed: {e}"), usage) from e

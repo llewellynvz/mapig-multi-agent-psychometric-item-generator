@@ -6,6 +6,7 @@ import pytest
 from backend import graph
 from backend.agents import item_writer, pfa_pruning, validator
 from backend.agents.llm_utils import TokenUsage
+from backend.agents.prompt_loader import load_prompt
 from backend.schemas import (
     DimensionScore,
     DraftItem,
@@ -198,33 +199,44 @@ def test_top_up_stops_when_too_little_time_is_left(monkeypatch):
     assert len(calls) == 1 and len(resp.items) == 1
 
 
-@pytest.mark.parametrize("said, kept", [
-    ("Include reverse-keyed items", True),
-    ("Make some items reverse-scored.", True),
-    ("Include 3 reverse-keyed items without negations", True),
-    ("no more than 3 reverse-keyed items", True),
-    ("Do not forget 2 reverse-keyed items", True),
-    ("Drop the reverse-keyed items", True),
-    ("Please add two negatively worded items.", True),
-    ("Some items should be worded negatively", True),
-    ("Include two negative items", True),
-    ("Keep it short. A few negatively phrased ones", True),
-    ("reverse-coded", True),
-    ("Some unreversed items", True),
-    ("Use inversely keyed statements", True),
-    ("Positively keyed only", False),
-    ("The tone is too negative.", False),
-    ("", False),
-])
-@pytest.mark.parametrize("place", ["constraints", "human_feedback"])
-def test_writer_labels_stay_once_reverse_keying_is_mentioned(monkeypatch, place, said, kept):
-    reply = _item("P0", "Personal").model_copy(update={"polarity": "-"})
-    monkeypatch.setattr(graph, "write_items", lambda *args, **kwargs: (ItemWriterResponse(items=[reply]), TokenUsage()))
-    request = _request(9).model_copy(update={place: [said] if place == "constraints" else said})
+def _reversed(text):
+    return _item(text, "Personal").model_copy(update={"polarity": "-"})
+
+
+@pytest.mark.parametrize("constraints, polarity", [(["Avoid idioms", "Positively keyed only"], "+"), (["Avoid idioms"], "-")])
+def test_only_the_positive_keying_rule_decides_about_the_writers_labels(monkeypatch, constraints, polarity):
+    monkeypatch.setattr(graph, "write_items", lambda *args, **kwargs: (ItemWriterResponse(items=[_reversed("P0")]), TokenUsage()))
+    request = _request(9).model_copy(update={"constraints": constraints, "human_feedback": "Include reverse-keyed items"})
 
     out = graph.item_writer_node({"user_request": request, "facet_mapping": _mapping()})
 
-    assert out["draft_items"][0].polarity == ("-" if kept else "+")
+    assert out["draft_items"][0].polarity == polarity
+
+
+def test_every_reset_label_is_counted_in_one_warning(monkeypatch):
+    first = [_reversed("P0"), _item("P1", "Personal")] + [_item(f"{f}{i}", f) for f in ("Work", "Client") for i in range(3)]
+    calls = _fake_writer(monkeypatch, [first, [_reversed("Top-up")], [_reversed("Copy rewrite")], [_reversed("Regenerated")]])
+    copies = iter([[(1, "Published text", "Scale", 0.9)], []])
+    monkeypatch.setattr(graph, "find_derivative_items", lambda *args: next(copies))
+    monkeypatch.setattr(graph, "load_published_library", dict)
+    monkeypatch.setattr(graph, "_check_item_diversity", lambda items: None)
+    monkeypatch.setattr(graph.settings, "DERIVATIVE_GUARD_ENABLED", True)
+    for name in ("DEDUP_ENABLED", "PFA_ENABLED"):
+        monkeypatch.setattr(graph.settings, name, False)
+    request = _request(9).model_copy(update={"constraints": ["Positively keyed only"]})
+    state = {"user_request": request, "facet_mapping": _mapping(), "failed_item_indices": [0], "reverse_labels": 7}
+
+    state.update(graph.item_writer_node(state))
+    state.update(graph.regenerate_items_node(state))
+    final = graph.finalize_node(state)["final_output"]
+
+    assert len(calls) == 4 and state["tokens_by_model"] == {"": 60}
+    assert {it.polarity for it in final.final_items} == {"+"} and len(final.final_items) == 9
+    assert [w.split(" item(s)")[0] for w in final.audit.warnings if "reverse-keyed" in w] == ["4"]
+
+
+def test_the_prompts_leave_no_opening_for_reverse_keyed_items():
+    assert "reverse-coded" in load_prompt("item_writer.md") and "explicitly requests" not in load_prompt("item_writer.md")
 
 
 def test_exact_duplicate_is_dropped_and_its_facet_topped_up(monkeypatch):

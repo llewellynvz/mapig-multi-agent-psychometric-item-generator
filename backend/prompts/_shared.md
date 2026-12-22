@@ -7,7 +7,7 @@ Non-negotiables
 4) Do not reproduce copyrighted test items from existing instruments. You may name instruments and paraphrase construct definitions. If you quote, keep quotes very short and only when necessary.
 5) Use simple language and concrete referents. Target a broad reading level. Target about 8th to 10th grade readability for item wording. 
 6) Items must be suitable for Likert-type agreement responding.
-7) Avoid reverse-coded or negatively keyed items unless the user explicitly requests them.
+7) Avoid reverse-coded or negatively keyed items.
 8) Avoid double-barreled items, ambiguous quantifiers, and extreme frequency terms like never and always.
 9) Avoid abstract wording that forces inference. Prefer observable or directly reportable experiences. 
 10) Do not introduce protected-class stereotypes or culturally narrow assumptions. Flag likely differential item functioning risks as issues when you are in a reviewer role.

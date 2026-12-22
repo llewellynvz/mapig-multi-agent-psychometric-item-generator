@@ -97,6 +97,14 @@ def test_pruning_warns_when_dedup_leaves_fewer_than_requested(monkeypatch):
     assert any("2 distinct items remain of the 3 requested" in w for w in out["audit_warnings"])
 
 
+def test_a_short_draft_without_duplicates_is_not_reported_as_deduplicated(monkeypatch):
+    monkeypatch.setattr("backend.agents.pfa_estimator.run_pfa", lambda its, facet_mapping: None)
+
+    out = graph.pfa_pruning_node(_state([_item("distinct item 0"), _item("distinct item 1")], item_count=3))
+
+    assert len(out["draft_items"]) == 2 and "audit_warnings" not in out
+
+
 def test_discard_checkpoints_deletes_thread(monkeypatch):
     deleted = []
 

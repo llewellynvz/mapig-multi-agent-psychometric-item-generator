@@ -6,7 +6,7 @@ import time
 import warnings
 from typing import Dict, List, Optional, Tuple
 
-from backend.agents.llm_utils import TokenUsage, _extract_token_usage, chat_model_name, strip_code_fence
+from backend.agents.llm_utils import TokenUsage, _extract_token_usage, chat_model_name, strip_code_fence, with_usage
 from backend.agents.prompt_loader import load_prompt
 
 def _detect_identical_scores(validations: List[ItemValidation]) -> bool:
@@ -269,6 +269,7 @@ def validate_items(
         "VALIDATOR start items=%d attempt=%d smart_validation=%s",
         len(items), attempt, smart,
     )
+    usage, used_fallback = TokenUsage(), False
     try:
         system_prompt = load_prompt("validator.md")
 
@@ -375,9 +376,9 @@ def validate_items(
         if isinstance(response, dict) and "parsed" in response and "raw" in response:
             result = response["parsed"]
             raw_message = response["raw"]
+            usage = _extract_token_usage(raw_message, model_name)
 
             # If structured parsing failed, try JSON fallback with field fixups
-            used_fallback = False
             if result is None:
                 logger.info(
                     "VALIDATOR structured output parsed=None, attempting JSON fallback. "
@@ -386,11 +387,8 @@ def validate_items(
                 )
                 result = _fallback_parse_validation(raw_message)
                 used_fallback = True
-
-            usage = _extract_token_usage(raw_message, model_name)
         else:
             # Fallback: no raw message available (older LangChain behavior)
-            used_fallback = False
             result = response
             usage = TokenUsage(model_name=model_name)
 
@@ -496,4 +494,4 @@ def validate_items(
 
     except Exception as e:
         logger.error(f"Validation failed: {e}", exc_info=True)
-        raise RuntimeError(f"Validation agent failed: {e}") from e
+        raise with_usage(RuntimeError(f"Validation agent failed: {e}"), usage) from e

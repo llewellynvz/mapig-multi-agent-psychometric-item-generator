@@ -17,7 +17,7 @@ from backend import graph
 from backend.agents import expert_panel, llm_factory, llm_utils, persona_validator
 from backend.agents.llm_utils import TokenUsage, _extract_token_usage, add_usage, invoke_structured_with_usage
 from backend.pricing import call_cost
-from backend.schemas import DraftItem, ReviewComment, UserRequest
+from backend.schemas import DimensionScore, DraftItem, ItemValidation, ReviewComment, UserRequest, ValidationResponse
 
 
 class Answer(BaseModel):
@@ -263,6 +263,44 @@ def test_fallback_counts_both_calls(monkeypatch):
     assert parsed.a == 1
     assert (usage.input_tokens, usage.output_tokens) == (200, 20)
     assert usage.cost_usd == pytest.approx(0.03)
+
+
+def test_billed_validator_calls_that_failed_are_counted(paid, monkeypatch):
+    items = [_draft().model_copy(update={"item_text": f"Distinct item {i}"}) for i in range(3)]
+    same_scores = ValidationResponse(validations=[
+        ItemValidation(item_index=i, item_text=it.item_text, dimension_scores=[DimensionScore(dimension="clarity", score=8)],
+                       weighted_score=8.0, accept=True, attempt=1) for i, it in enumerate(items)])
+    replies = [{"parsed": same_scores, "raw": _reply_message("", 0.01)}, {"parsed": None, "raw": _reply_message("no scores", 0.02)}]
+    model = SimpleNamespace(model_name="gpt-5.4-mini", with_structured_output=lambda *args, **kwargs: SimpleNamespace(
+        invoke=lambda messages: replies.pop(0)))
+    monkeypatch.setattr(llm_factory, "get_claude_chat_model", lambda **kwargs: model)
+    monkeypatch.setattr(graph.settings, "APP_MODE", "openai")
+    monkeypatch.setattr(graph.settings, "AZURE_TEST_OVERRIDE", False)
+    monkeypatch.setattr(graph.settings, "PERSONA_VALIDATOR_ENABLED", False)
+
+    out = graph.validation_node({"user_request": _request(), "draft_items": items, "_start_time": time.time()}).update
+
+    assert replies == [] and graph.VALIDATION_FAILED in out["audit_warnings"]
+    assert out["tokens_by_model"] == {"gpt-5.4-mini": 220} and out["validation_models"] == [""]
+    assert out["cost_usd"]["openai"] == pytest.approx(0.03)
+
+
+@pytest.mark.parametrize("second_call, tokens, cost", [
+    (lambda self, messages: _reply_message("no decision", 0.02), 220, 0.03),
+    (lambda self, messages: 1 / 0, 110, 0.01),
+])
+def test_a_billed_critic_call_without_a_usable_reply_is_counted(paid, monkeypatch, second_call, tokens, cost):
+    monkeypatch.setattr(_UnparsedThenJsonModel, "invoke", second_call)
+    monkeypatch.setattr(graph.settings, "APP_MODE", "openai")
+    monkeypatch.setattr(graph.settings, "RULE_BASED_CRITIC_ENABLED", False)
+    monkeypatch.setattr(llm_factory, "get_chat_model_for_agent", lambda *args, **kwargs: _UnparsedThenJsonModel())
+    comment = ReviewComment(type="content", issue="xxx", severity=2)
+
+    out = graph.critic_node({"user_request": _request(), "content_comments": [comment], "_start_time": time.time()}).update
+
+    assert "fallback used" in out["stop_reason"]
+    assert out["tokens_by_model"] == {"gpt-5.4-mini": tokens}
+    assert out["cost_usd"]["openai"] == pytest.approx(cost)
 
 
 def test_a_full_offline_run_reports_the_cost(monkeypatch):

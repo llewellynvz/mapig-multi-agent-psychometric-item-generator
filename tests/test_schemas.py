@@ -52,13 +52,11 @@ def test_severity_missing_defaults_to_3():
 
 
 @pytest.mark.parametrize("text, expected", [
-    ("insignificant", 3), ("non-critical", 3), ("not severe", 3), ("not a critical issue", 3), ("not very severe", 3),
-    ("no major issue, minor wording", 3), ("critical, not minor", 3), ("High", 4),
-    ("not particularly severe", 3), ("not overly critical", 3), ("not at all critical", 3), ("wasn't severe", 3),
-    ("isn\u2019t critical", 3), ("hardly critical", 3), ("less severe", 3), ("significant and urgent", 4),
-    ("severely misleading", 5), ("highly problematic", 4), ("high_severity", 4), ("severity_high", 4), ("not_severe", 3),
+    ("critical - no reviewer could accept this", 5), ("major: does not reflect the construct", 4), ("High", 4),
+    (" 4.4 ", 4), ("not severe", 3), ("non-critical", 3), ("low-quality wording", 3), ("criticality: low", 3),
+    ("severely misleading", 3), ("minority group bias", 3), ("highlights a minor issue", 3), ("less severe", 3), ("", 3),
 ])
-def test_severity_reads_word_starts_and_negation(text, expected):
+def test_severity_text_is_a_number_or_starts_with_a_known_word(text, expected):
     assert ReviewComment(type="content", issue="xxx", severity=text).severity == expected
 
 

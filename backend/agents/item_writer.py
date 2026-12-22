@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import re
 import time
 import unicodedata
 import uuid
@@ -16,8 +15,6 @@ from backend.settings import settings
 logger = logging.getLogger("lmaig.item_writer")
 TOP_UP_ROUNDS = 2
 MIN_SECONDS_FOR_A_CALL = 60
-KEYED_TEXT = r"\b(?:item|statement|word|key|scor|cod|phras)"
-REVERSE_KEYING = re.compile(rf"(?:re|in)vers|\bnegativ[^.\n]*{KEYED_TEXT}|{KEYED_TEXT}[^.\n]*\bnegativ")
 
 
 def facet_quota_for(items: List[DraftItem], facet_mapping: FacetMapperResponse | None) -> Dict[str, int]:
@@ -126,15 +123,16 @@ def _unique_items(items: List[DraftItem]) -> List[DraftItem]:
     return unique
 
 
-def keep_positive_keying(items: List[DraftItem], request: UserRequest) -> None:
-    """Reset the writer's reverse-keyed labels, unless the user mentions reverse keying in any sense."""
-    if REVERSE_KEYING.search("\n".join([*request.constraints, request.human_feedback or ""]).casefold()):
-        return
+def keep_positive_keying(items: List[DraftItem], request: UserRequest) -> int:
+    """Reset the writer's reverse-keyed labels in a "Positively keyed only" run and return how many there were."""
+    if not any("Positively keyed only" in c for c in request.constraints):
+        return 0
     reset = [i for i, it in enumerate(items) if it.polarity == "-"]
     for i in reset:
         items[i].polarity = "+"
     if reset:
         logger.warning("ITEM_WRITER_POLARITY_RESET %d item(s) labelled reverse-keyed set to '+': %s", len(reset), reset)
+    return len(reset)
 
 
 def write_items(

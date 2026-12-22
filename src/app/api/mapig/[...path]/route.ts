@@ -33,9 +33,11 @@ const withoutScheme = (origin: string) => origin.replace(/^https?:\/\//, "");
 function isFromTrustedPage(request: Request): boolean {
   const host = request.headers.get("host") ?? "";
   const origin = request.headers.get("origin");
-  const listed = (process.env.CORS_ORIGINS ?? "").split(",").map((entry) => entry.trim()).filter(Boolean);
-  const hostIsTrusted = Boolean(process.env.VERCEL) || LOCAL_HOST.test(host) || listed.map(withoutScheme).includes(host);
-  return hostIsTrusted && (origin === null || withoutScheme(origin) === host || listed.includes(origin));
+  const entries = (process.env.CORS_ORIGINS ?? "").split(",");
+  const listed = entries.filter((entry) => /^\s*https?:/i.test(entry) && URL.canParse(entry)).map((entry) => new URL(entry));
+  if (listed.some((page) => page.origin === origin)) return true;
+  const hostIsTrusted = Boolean(process.env.VERCEL) || LOCAL_HOST.test(host) || listed.some((page) => page.host === host);
+  return hostIsTrusted && (origin === null || withoutScheme(origin) === host);
 }
 
 function jsonError(status: number, detail: string): Response {

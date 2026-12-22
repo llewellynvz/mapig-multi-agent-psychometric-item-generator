@@ -47,6 +47,12 @@ def add_usage(a: TokenUsage, b: TokenUsage) -> TokenUsage:
     )
 
 
+def with_usage(error: Exception, usage: TokenUsage) -> Exception:
+    """Let a failed call carry the tokens it was billed for to the code that catches the error."""
+    error.usage = usage
+    return error
+
+
 def _extract_token_usage(response_message, model_name: str = "") -> TokenUsage:
     """Extract token usage from LangChain response message.
 
@@ -330,25 +336,23 @@ def invoke_structured_with_usage(
         exc_info=e,
     )
     _t0_fb = time.perf_counter()
-    ai_msg = llm.invoke(messages)
-    _elapsed_fb = time.perf_counter() - _t0_fb
-    usage = add_usage(usage, _extract_token_usage(ai_msg, model_name))
-    _emit_llm_call_log(
-        _elapsed_fb, usage, status="fallback", error_type=type(e).__name__,
-    )
-
     try:
+        ai_msg = llm.invoke(messages)
+        usage = add_usage(usage, _extract_token_usage(ai_msg, model_name))
+        _emit_llm_call_log(
+            time.perf_counter() - _t0_fb, usage, status="fallback", error_type=type(e).__name__,
+        )
         return (_validate_payload(schema, _content_text(ai_msg.content), pre_validate), usage)
-    except Exception as parse_err:
+    except Exception as fallback_err:
         logger.error(
-            "STRUCTURED_OUTPUT_FALLBACK_PARSE_FAIL agent=%s schema=%s error_type=%s",
-            agent_name or "unknown", schema.__name__, type(parse_err).__name__,
+            "STRUCTURED_OUTPUT_FALLBACK_FAIL agent=%s schema=%s error_type=%s",
+            agent_name or "unknown", schema.__name__, type(fallback_err).__name__,
             exc_info=True,
         )
         _emit_llm_call_log(
-            _elapsed_fb, usage, status="fail", error_type=type(parse_err).__name__,
+            time.perf_counter() - _t0_fb, usage, status="fail", error_type=type(fallback_err).__name__,
         )
-        raise
+        raise with_usage(fallback_err, usage)
 
 
 def _is_timeout_error(exc: BaseException) -> bool:

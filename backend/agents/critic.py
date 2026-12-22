@@ -412,5 +412,5 @@ def decide(
         return _log_and_return(
             d,
             f"{r} (LLM critic failed; fallback used: {type(e).__name__})",
-            "llm_failed_fallback",
+            "llm_failed_fallback", getattr(e, "usage", None),
         )

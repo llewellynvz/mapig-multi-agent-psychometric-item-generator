@@ -148,6 +148,20 @@ describe('/api/mapig proxy route', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it('accepts a listed page behind a proxy that rewrites the host', async () => {
+    expect(await statuses('web:3000', 'https://mapig.example.org')).toEqual([200, 200]);
+    expect(await statuses('web:3000')).toEqual([403, 403]);
+    expect(await statuses('web:3000', 'http://web:3000')).toEqual([403, 403]);
+  });
+
+  it('reads the listed addresses with a trailing slash and ignores entries that are none', async () => {
+    vi.stubEnv('CORS_ORIGINS', 'not an address, web:3000, https://mapig.example.org/');
+    expect(await statuses('mapig.example.org')).toEqual([200, 200]);
+    expect(await statuses('localhost:3000', 'https://mapig.example.org')).toEqual([200, 200]);
+    expect(await statuses('web:3000', 'null')).toEqual([403, 403]);
+    expect(await statuses('')).toEqual([403, 403]);
+  });
+
   it('trusts the host on Vercel but still refuses another site', async () => {
     vi.stubEnv('VERCEL', '1');
     expect(await statuses('mapig.vercel.app', 'https://mapig.vercel.app')).toEqual([200, 200]);

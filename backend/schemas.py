@@ -303,16 +303,13 @@ class FacetMapperResponse(BaseModel):
 ReviewType = Literal["linguistic", "bias", "content"]
 
 
-_SEVERITY_WORD_MAP = [
-    ("critical", 5), ("blocking", 5), ("severe", 5),
-    ("high", 4), ("major", 4), ("significant", 4),
-    ("moderate", 3), ("medium", 3), ("needs revision", 3), ("revision", 3),
-    ("minor", 2), ("cosmetic", 2),
-    ("low", 1), ("nitpick", 1), ("trivial", 1),
-]
-
-
-_NEGATION = re.compile(r"\b(?:no|not|non|nor|never|without|hardly|barely|scarcely|less|least|(?:is|was|are|were|does)n.?t)\b")
+_SEVERITY_WORD_MAP = {
+    "critical": 5, "blocking": 5, "severe": 5,
+    "high": 4, "major": 4, "significant": 4,
+    "moderate": 3, "medium": 3,
+    "minor": 2, "cosmetic": 2,
+    "low": 1, "nitpick": 1, "trivial": 1,
+}
 
 
 class ReviewComment(BaseModel):
@@ -363,14 +360,11 @@ class ReviewComment(BaseModel):
         if isinstance(v, float):
             return max(1, min(5, int(round(v))))
         if isinstance(v, str):
-            s = v.strip().lower().replace("_", " ")
             try:
-                return max(1, min(5, int(round(float(s)))))
-            except (ValueError, TypeError):
-                pass
-            for word, val in _SEVERITY_WORD_MAP:
-                if re.search(rf"\b{word}", s) and not _NEGATION.search(s):
-                    return val
+                return max(1, min(5, int(round(float(v)))))
+            except ValueError:
+                first_word = re.search(r"\w+(?:-\w+)*", v.lower())
+                return _SEVERITY_WORD_MAP.get(first_word.group(), 3) if first_word else 3
         return 3
 
 

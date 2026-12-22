@@ -164,11 +164,11 @@ The workflow is a LangGraph graph with 14 nodes in [`backend/graph.py`](./backen
 
 - **Extra items.** The writer drafts 1.3 times the requested number and never more than 5 extra items. It drafts no extra items for sets of 12 or more.
 - **Validation.** Each item gets a score from 1 to 10 on correspondence with the construct (weight 0.50), distinctiveness (0.25), clarity (0.15) and specificity (0.10). An item passes at a weighted score of 7.0. MAPIG rewrites the items below that score and stops after three validation attempts.
-- **Items that never pass.** After the last attempt MAPIG drops items below 5.0 and flags the remaining items below 7.0 in the audit record. It keeps an item below 5.0 only when the set or a facet would otherwise have too few items. If the validator itself fails, the items stay in the set with a placeholder score of 5.0, marked as not accepted, and the audit record says that they carry no real score.
+- **Items that never pass.** After the last attempt MAPIG drops items below 5.0 and flags the remaining items below 7.0 in the audit record. It keeps an item below 5.0 only when the set or a facet would otherwise have too few items. If the validator itself fails, items that it scored before and that were not rewritten keep their score. The others stay in the set with a placeholder score of 5.0, marked as not accepted, and the audit record says that the validation failed.
 - **Reviews.** Reviewers rate each problem from 1 to 5. The meta editor receives problems rated 3 or higher.
 - **Critic.** Clear cases are decided by fixed rules, and a language model decides borderline cases only. The loop also stops when the items barely change between rounds.
 - **Duplicates.** Two items with an embedding similarity of 0.85 or higher count as duplicates, and one is dropped.
-- **Reverse-keyed items.** All items are positively keyed unless your constraints or feedback ask for reverse keying.
+- **Reverse-keyed items.** All items are positively keyed. MAPIG does not follow a request for reverse-keyed items. If the writer labels an item as reverse-keyed all the same, MAPIG resets the label, and the audit record says how many items this concerns so that you can check their wording.
 - **Bias types.** The bias reviewer looks for construct, linguistic, cultural reference, socioeconomic, context access, protected attribute and intersectional bias.
 
 </details>
@@ -244,7 +244,7 @@ The file works without encryption. To encrypt it for sharing, delete the shipped
 
 The critic option (`use_chatgpt_critics`) is on by default in the web form and off by default in the API. In local mode one Ollama chat model and one embedding model do all of this work.
 
-**Cost.** One paid run with 2 items in total cost about 0.36 USD in December 2026. Cost grows with the number of items and facets. The results show the cost of each run in US dollars. MAPIG uses the amount that OpenRouter bills, or the list prices of 21 December 2026 in [`backend/pricing.py`](./backend/pricing.py). The total covers the writing, review and check calls. It leaves out search, embeddings and the analytics calls. A warning marks the total as partial when a model has no known price.
+**Cost.** One paid run with 2 items in total cost about 0.36 USD in December 2026. Cost grows with the number of items and facets. The results show the cost of each run in US dollars. MAPIG uses the amount that OpenRouter bills, or the list prices of 21 December 2026 in [`backend/pricing.py`](./backend/pricing.py). The total covers the writing, review and check calls. It leaves out search, embeddings and the analytics calls. A billed call without a usable answer counts for the validator and the critic, but not for the other agents. A warning marks the total as partial when a model has no known price.
 
 **Audit trail.** Every run returns an audit record with the run identifiers, the time, the number of rounds, the stop reason, the validation attempts and the cost for each group of models. It names the models that scored the items, the embedding model and the tokens used by each model that wrote, reviewed or checked items. It also lists warnings, for example for the run limit, items without a validator score, removed copies or a partial cost. The backend log adds one `LLM_CALL` line for each structured agent call. That line names the agent, the model, the time and the token counts.
 
@@ -293,7 +293,7 @@ MAPIG reads these settings from the environment or from `.env`. A wrong value st
 
 **How the browser finds the backend.** The page calls `http://localhost:8000` on your computer and its own site on Vercel. Set `NEXT_PUBLIC_API_URL` to use another address, or `NEXT_PUBLIC_API_PROXY=1` to send calls through `/api/mapig` on the same site. Both values are built into the page, so rebuild it after a change.
 
-**Protect the API with a key.** Set `MAPIG_API_KEY` and `NEXT_PUBLIC_API_PROXY=1`. The proxy adds the key on the server, so the browser never holds it. `MAPIG_BACKEND_URL` tells the proxy where the backend runs. The proxy forwards only run, status, evaluation, summary and health calls, and it refuses requests from other websites with status 403. If you host the page under your own web address outside Vercel, add that address to `CORS_ORIGINS`. It never forwards setup calls, so the **API & models** window is hidden and you set keys in `.env`.
+**Protect the API with a key.** Set `MAPIG_API_KEY` and `NEXT_PUBLIC_API_PROXY=1`. The proxy adds the key on the server, so the browser never holds it. `MAPIG_BACKEND_URL` tells the proxy where the backend runs. The proxy forwards only run, status, evaluation, summary and health calls, and it refuses requests from other websites with status 403. If you host the page under your own web address outside Vercel, add that address to `CORS_ORIGINS`, including `https://`. It never forwards setup calls, so the **API & models** window is hidden and you set keys in `.env`.
 
 </details>
 

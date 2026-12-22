@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from backend import graph
-from backend.agents import derivative_guard, persona_validator, pfa_estimator, pfa_pruning, validator
+from backend.agents import deduplicator, derivative_guard, persona_validator, pfa_estimator, pfa_pruning, validator
 from backend.agents.llm_utils import TokenUsage
 from backend.schemas import (
     DraftItem,
@@ -288,7 +288,59 @@ def test_a_validator_outage_is_reported_and_keeps_every_item(monkeypatch, attemp
     assert [it.facet_name for it in final.final_items] == [f for f in FACETS for _ in range(3)]
     assert {(it.validation_result.weighted_score, it.validation_result.accept) for it in final.final_items} == {(graph.UNSCORED_ITEM_SCORE, False)}
     assert ["failed" in w for w in final.audit.warnings if "validat" in w] == [True]
-    assert final.audit.force_accepted_below_threshold and final.audit.validation_model_used is None
+    assert not final.audit.force_accepted_below_threshold and final.audit.validation_model_used is None
+
+
+def _scored(item, score, index=0):
+    return graph.ItemValidation(item_index=index, item_text=item.item_text, dimension_scores=[], weighted_score=score,
+                                accept=score >= 7, attempt=1)
+
+
+@pytest.mark.parametrize("unreplaced_score, forced", [(8.0, []), (6.0, [6.0])])
+def test_an_outage_after_a_rewrite_keeps_the_earlier_real_scores(monkeypatch, unreplaced_score, forced):
+    _guard_on(monkeypatch)
+    monkeypatch.setattr(graph.settings, "PFA_ENABLED", False)
+    monkeypatch.setattr(graph.settings, "PERSONA_VALIDATOR_ENABLED", False)
+
+    def outage(*args, **kwargs):
+        raise ConnectionError("no answer")
+
+    monkeypatch.setattr(validator, "validate_items", outage)
+    items = _items()
+    first_attempt = [_scored(it, {0: 4.0, 1: unreplaced_score}.get(i, 8.0), i) for i, it in enumerate(items)]
+    items[0] = _item("Rewritten Vigor item", "Vigor")
+    state = {**_state(items), "validation_results": first_attempt, "validation_attempt": 2}
+
+    command = graph.validation_node(state)
+    state.update(command.update)
+    final = graph.finalize_node(state)["final_output"]
+
+    assert command.goto == "reviewers_fanout_node"
+    assert [it.validation_result.weighted_score for it in final.final_items] == [graph.UNSCORED_ITEM_SCORE, unreplaced_score] + [8.0] * 7
+    assert (final.audit.force_accepted_below_threshold, final.audit.forced_scores) == (bool(forced), forced)
+    assert ["failed" in w for w in final.audit.warnings if "validat" in w] == [True]
+
+
+def test_spare_items_replace_duplicates_and_copies_before_the_set_is_trimmed(monkeypatch):
+    _guard_on(monkeypatch)
+    monkeypatch.setattr(graph.settings, "PFA_ENABLED", True)
+    monkeypatch.setattr(graph.settings, "DEDUP_ENABLED", True)
+    monkeypatch.setattr(deduplicator, "deduplicate_items", lambda items, threshold: (
+        [it for it in items if "twin" not in it.item_text], [i for i, it in enumerate(items) if "twin" in it.item_text]))
+    seen = []
+    monkeypatch.setattr(pfa_estimator, "run_pfa", lambda items, **kwargs: seen.append([it.item_text for it in items]) or _pfa(items))
+    scores = {"Vigor one": 9.0, "Vigor one twin": 9.0, "Vigor two": 7.5, "Vigor three": 7.2,
+              COPY: 9.0, "Dedication one": 8.0, "Dedication two": 8.0, "Dedication three": 7.2,
+              "Absorption weak": 7.1, "Absorption one": 8.0, "Absorption two": 8.0, "Absorption three": 8.0}
+    items = [_item(text, FACETS[i // 4]) for i, text in enumerate(scores)]
+    items = [it.model_copy(update={"validation_result": _scored(it, scores[it.item_text])}) for it in items]
+    nearly_out_of_time = time.time() - graph._VERCEL_MAX_DURATION + 15
+
+    final = graph.finalize_node({**_state(items), "_start_time": nearly_out_of_time})["final_output"]
+
+    shipped = [text for text in scores if text not in ("Vigor one twin", COPY, "Absorption weak")]
+    assert [it.item_text for it in final.final_items] == shipped
+    assert seen == [shipped] and final.pfa_result is not None
 
 
 def test_guard_skipped_when_time_is_short(monkeypatch):

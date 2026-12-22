@@ -71,7 +71,7 @@ from backend.agents.content_reviewer import review_content
 logger = logging.getLogger("lmaig")
 
 UNSCORED_ITEM_SCORE = 5.0
-VALIDATION_FAILED = "Validation failed: the validator gave no usable answer, so the items carry no real score. The scores shown are placeholders."
+VALIDATION_FAILED = f"Validation failed: the validator gave no usable answer. Items without an earlier score show the placeholder {UNSCORED_ITEM_SCORE}."
 
 
 def _cost_group(model_name: str) -> str:
@@ -183,6 +183,7 @@ class GraphState(TypedDict, total=False):
     # Cost tracking (accumulated during run)
     tokens_by_model: Dict[str, int]
     validation_models: List[str]
+    reverse_labels: int
     cost_usd: Dict[str, float]
     # Phase 10: Whether GPT-5.2 is enabled for analytics
     gpt52_analytics_enabled: bool
@@ -451,17 +452,17 @@ def facet_mapper_node(state: GraphState) -> GraphState:
 
 
 def _write(state: GraphState, request: UserRequest, **options):
-    """Call the item writer within the run's time and keying rules."""
+    """Call the item writer within the run's time and keying rules. Returns (reply, updated run totals)."""
     resp, usage = write_items(
         request, state.get("evidence", []), facet_mapping=state.get("facet_mapping"),
         deadline=_time.time() + _remaining_seconds(state), **options,
     )
-    keep_positive_keying(resp.items, state["user_request"])
-    return resp, usage
+    reverse_labels = state.get("reverse_labels", 0) + keep_positive_keying(resp.items, state["user_request"])
+    return resp, {**_accumulate_tokens(state, usage), "reverse_labels": reverse_labels}
 
 
 def _rewrite_items(state: GraphState, items: List[DraftItem], indices: List[int], feedback: str):
-    """Ask the writer for new versions of the items at ``indices``. Returns (all items, usage)."""
+    """Ask the writer for new versions of the items at ``indices``. Returns (all items, updated run totals)."""
     note = other_items_note(items, indices)
     replaced = [items[i] for i in indices]
     request = state["user_request"].model_copy(deep=True, update={
@@ -469,12 +470,12 @@ def _rewrite_items(state: GraphState, items: List[DraftItem], indices: List[int]
         "previous_items": [it.item_text for it in replaced],
         "item_count": len(indices),
     })
-    resp, usage = _write(state, request, quota=regeneration_quota(replaced, state.get("facet_mapping")))
-    return merge_replacements(items, indices, assign_by_facet(replaced, resp.items)), usage
+    resp, totals = _write(state, request, quota=regeneration_quota(replaced, state.get("facet_mapping")))
+    return merge_replacements(items, indices, assign_by_facet(replaced, resp.items)), totals
 
 
 def _rewrite_copies(state: GraphState, items: List[DraftItem], flagged: List[tuple]):
-    """Ask the writer for original versions of the flagged near-copies. Returns (all items, usage)."""
+    """Ask the writer for original versions of the flagged near-copies. Returns (all items, updated run totals)."""
     for _i, _match, instrument, ratio in flagged:
         logger.warning("DERIVATIVE_GUARD ratio=%.3f instrument=%s", ratio, instrument)
     forbidden = "\n".join(f"- {match}" for _i, match, _instrument, _ratio in flagged)
@@ -507,8 +508,8 @@ def _guard_items(items: List[DraftItem], state: GraphState, token_update: dict) 
             if _remaining_seconds(state) < MIN_SECONDS_FOR_A_CALL:
                 logger.warning("DERIVATIVE_GUARD stopped: too little time left, final check will delete any copy")
                 break
-            items[:], usage = _rewrite_copies(state, items, flagged)
-            token_update = {**token_update, **_accumulate_tokens({**state, **token_update}, usage)}
+            items[:], totals = _rewrite_copies({**state, **token_update}, items, flagged)
+            token_update = {**token_update, **totals}
     except Exception as e:  # noqa: BLE001
         logger.warning("DERIVATIVE_GUARD failed: %s", type(e).__name__)
     return token_update
@@ -520,8 +521,7 @@ def item_writer_node(state: GraphState) -> GraphState:
         # Initial path: over-generate when PFA is enabled so PFA pruning can trim
         # weak items down to the user's requested item_count.
         overgenerate = bool(settings.PFA_ENABLED and settings.PFA_OVERGENERATE_FACTOR > 1.0)
-        resp, usage = _write(state, state["user_request"], overgenerate=overgenerate)
-        token_update = _accumulate_tokens(state, usage)
+        resp, token_update = _write({**state, "reverse_labels": 0}, state["user_request"], overgenerate=overgenerate)
 
         token_update = _guard_items(resp.items, state, token_update)
 
@@ -567,6 +567,12 @@ def _attach_validations(items: List[DraftItem], validations: List[ItemValidation
     ]
 
 
+def _earlier_scores(state: GraphState) -> List[ItemValidation]:
+    """Scores of the previous attempt whose item was not rewritten since."""
+    texts = dict(enumerate(it.item_text for it in state.get("draft_items", [])))
+    return [v for v in state.get("validation_results", []) if texts.get(v.item_index) == v.item_text]
+
+
 def validation_node(state: GraphState) -> Command[Literal["regenerate_items_node", "reviewers_fanout_node"]]:
     """Validate draft items with LLM-as-judge scoring and route based on results."""
     with step("validation_node", state):
@@ -577,7 +583,6 @@ def validation_node(state: GraphState) -> Command[Literal["regenerate_items_node
         attempt = state.get("validation_attempt", 1)
 
         resp = None
-        usage = None
         max_validation_attempts = 3
         current_attempt = attempt
 
@@ -589,28 +594,24 @@ def validation_node(state: GraphState) -> Command[Literal["regenerate_items_node
                     attempt=current_attempt
                 )
                 break  # Success — exit retry loop
-            except RuntimeError as e:
-                if "identical scores" in str(e) and current_attempt < max_validation_attempts:
-                    rem_sec = _remaining_seconds(state)
+            except Exception as e:
+                state = {**state, **_accumulate_tokens(state, getattr(e, "usage", TokenUsage()))}
+                rem_sec = _remaining_seconds(state)
+                if "identical scores" in str(e) and current_attempt < max_validation_attempts and rem_sec >= 60:
                     logger.warning(
                         f"VALIDATION identical scores on attempt={current_attempt}, "
                         f"retrying with attempt={current_attempt + 1}. Time remaining: {rem_sec:.0f}s"
                     )
-                    if rem_sec < 60:
-                        logger.error(f"ABORTING VALIDATION RETRY: Only {rem_sec:.0f}s remaining in Vercel budget.")
-                        break
                     current_attempt += 1
                     continue  # Retry with next attempt
-                else:
-                    logger.error(f"VALIDATION error={e}. Force-accepting all items.")
-                    break
-            except Exception as e:
-                logger.error(f"VALIDATION error={e}. Force-accepting all items.")
+                logger.error(f"VALIDATION error={e}. Time remaining: {rem_sec:.0f}s. No further attempt.")
                 break
 
         token_update = {}
-        if resp is None:
-            resp, usage = ValidationResponse(validations=[]), TokenUsage()
+        validator_answered = resp is not None
+        if not validator_answered:
+            resp, usage = ValidationResponse(validations=_earlier_scores(state)), TokenUsage()
+            attempt = max_validation_attempts
             token_update["audit_warnings"] = [*state.get("audit_warnings", []), VALIDATION_FAILED]
 
         # Accumulate token usage
@@ -628,7 +629,7 @@ def validation_node(state: GraphState) -> Command[Literal["regenerate_items_node
 
         def _flag_unscored(update: dict) -> dict:
             """Items the validator never scored reach the reviewers unchecked."""
-            if not unscored_count:
+            if not unscored_count or not validator_answered:
                 return update
             logger.warning("QUALITY_GATE_UNSCORED %d item(s) passed the quality gate without a score", unscored_count)
             return {**update, "force_accepted_below_threshold": True}
@@ -798,11 +799,8 @@ def regenerate_items_node(state: GraphState) -> GraphState:
             logger.warning("REGENERATE skipped: no in-range failed item indices")
             return {}
 
-        merged_items, usage = _rewrite_items(state, draft_items, failed_indices, feedback_text)
-        return {
-            "draft_items": merged_items,
-            **_accumulate_tokens(state, usage),
-        }
+        merged_items, totals = _rewrite_items(state, draft_items, failed_indices, feedback_text)
+        return {"draft_items": merged_items, **totals}
 
 
 def linguistic_review_node(state: GraphState) -> GraphState:
@@ -1359,7 +1357,7 @@ def pfa_pruning_node(state: GraphState) -> GraphState:
         pool, pool_index, warnings = _dedup_pool(items, state["user_request"].min_items_per_facet, is_unidimensional)
         kept_positions = set(pool_index)
         dedup_dropped = [i for i in range(len(items)) if i not in kept_positions]
-        if len(pool) < target:
+        if dedup_dropped and len(pool) < target:
             warnings.append(
                 f"{len(dedup_dropped)} near-duplicate item(s) removed; {len(pool)} "
                 f"distinct items remain of the {target} requested."
@@ -1546,6 +1544,11 @@ def _closing_warnings(state: GraphState, final_items: List[DraftItem]) -> List[s
         warnings.append(
             f"{unscored} item(s) have no validator score: the validator skipped them or they were rewritten after validation."
         )
+    if state.get("reverse_labels"):
+        warnings.append(
+            f"{state['reverse_labels']} item(s) came from the writer labelled reverse-keyed and were set to positively keyed. "
+            "Check that no item is worded in reverse."
+        )
     unpriced = (state.get("cost_usd") or {}).get("unpriced")
     if unpriced:
         warnings.append(f"{unpriced} model call(s) have no known price, so the reported cost is a partial total.")
@@ -1590,7 +1593,6 @@ def finalize_node(state: GraphState) -> GraphState:
                     attempt=state.get("validation_attempt", 1),
                 )
             enriched_items.append(enriched_item)
-        enriched_items = _trim_to_request(enriched_items, state)
 
         model_info = {"mode": settings.APP_MODE, "tokens_by_model": state.get("tokens_by_model") or {}}
         if settings.APP_MODE == "azure":
@@ -1664,31 +1666,6 @@ def finalize_node(state: GraphState) -> GraphState:
         bias_feedback.extend(state.get("bias_comments", []))
         content_feedback.extend(state.get("content_comments", []))
 
-        # Last-resort PFA fallback: if pfa_pruning_node was skipped (e.g., due
-        # to budget), run PFA inline here so the panel always has data to show.
-        # This is the third safety net — pruning, parallel-analytics, and
-        # finalize all attempt to populate pfa_result.
-        pfa_result_for_output = state.get("pfa_pruning_result")
-        if (
-            pfa_result_for_output is None
-            and settings.PFA_ENABLED
-            and len(enriched_items) >= 3
-        ):
-            try:
-                from backend.agents.pfa_estimator import run_pfa
-                pfa_result_for_output = run_pfa(
-                    enriched_items,
-                    facet_mapping=state.get("facet_mapping"),
-                )
-                logger.info(
-                    "FINALIZE_PFA_FALLBACK ran inline PFA — verdict=%s recovery=%s",
-                    pfa_result_for_output.fit_verdict,
-                    pfa_result_for_output.factor_recovery_rate,
-                )
-            except Exception as e:
-                logger.warning("FINALIZE_PFA_FALLBACK failed: %s", e)
-                pfa_result_for_output = None
-
         # Fix: drop near-duplicate items (embedding cosine > threshold) before
         # final output. The meta-editor only catches exact-string duplicates, so
         # near-duplicates from the item writer (esp. under overlapping facets)
@@ -1744,14 +1721,18 @@ def finalize_node(state: GraphState) -> GraphState:
             except Exception as e:  # noqa: BLE001
                 logger.warning("FINALIZE_DERIVATIVE_GUARD failed: %s", type(e).__name__)
 
+        deduped_items = _trim_to_request(deduped_items, state)
         earlier = [w for w in audit.warnings if not w.startswith("facet '")]
         audit.warnings = earlier + _closing_warnings(state, deduped_items)
 
-        if pfa_result_for_output is not None and (
-            [ld.item_text for ld in pfa_result_for_output.loadings] != [it.item_text for it in deduped_items]
+        pfa_result_for_output = state.get("pfa_pruning_result")
+        pfa_missing = pfa_result_for_output is None and settings.PFA_ENABLED and len(deduped_items) >= 3
+        if pfa_missing or (
+            pfa_result_for_output is not None
+            and [ld.item_text for ld in pfa_result_for_output.loadings] != [it.item_text for it in deduped_items]
         ):
             try:
-                if _remaining_seconds(state) < 30:
+                if not pfa_missing and _remaining_seconds(state) < 30:
                     raise TimeoutError(f"{_remaining_seconds(state):.0f}s left")
                 pfa_result_for_output = pfa_estimator.run_pfa(
                     deduped_items,

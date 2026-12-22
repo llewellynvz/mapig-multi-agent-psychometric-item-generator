@@ -61,7 +61,7 @@ export function SetupSnapshotCard({ values, horizontal = false, onEditSetup }: S
               <p className="mt-0.5 text-muted-foreground">{values.response_scale}</p>
             </InsetPanel>
             <InsetPanel className="rounded-lg px-2.5 py-1.5">
-              <p className="text-[10px] font-medium uppercase tracking-wide text-accent">Items</p>
+              <p className="text-[10px] font-medium uppercase tracking-wide text-accent">Items per facet</p>
               <p className="mt-0.5 text-muted-foreground">{values.item_count}</p>
             </InsetPanel>
             <InsetPanel className="rounded-lg px-2.5 py-1.5">
@@ -114,7 +114,7 @@ export function SetupSnapshotCard({ values, horizontal = false, onEditSetup }: S
           </InsetPanel>
 
           <InsetPanel className="rounded-xl p-3">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-accent">Item Count</p>
+            <p className="text-[11px] font-medium uppercase tracking-wide text-accent">Items per facet</p>
             <p className="mt-1 text-sm font-medium">{values.item_count}</p>
           </InsetPanel>
 

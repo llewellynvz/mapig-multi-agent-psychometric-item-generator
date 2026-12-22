@@ -5,12 +5,13 @@ import unicodedata
 import uuid
 from typing import Dict, List, Tuple
 
-from backend.agents.llm_utils import invoke_structured_with_usage, TokenUsage
+from backend.agents.llm_utils import add_usage, invoke_structured_with_usage, TokenUsage
 from backend.agents.prompt_loader import load_prompt
 from backend.schemas import DraftItem, EvidenceChunk, FacetMapperResponse, ItemWriterResponse, UserRequest
 from backend.settings import settings
 
 logger = logging.getLogger("lmaig.item_writer")
+TOP_UP_ROUNDS = 2
 
 
 def _facet_key(name: str | None) -> str:
@@ -109,19 +110,6 @@ def merge_replacements(items: List[DraftItem], indices: List[int], new_items: Li
     return merged
 
 
-def _add_usage(a: TokenUsage, b: TokenUsage) -> TokenUsage:
-    return a.model_copy(
-        update={
-            "input_tokens": a.input_tokens + b.input_tokens,
-            "output_tokens": a.output_tokens + b.output_tokens,
-            "reasoning_tokens": a.reasoning_tokens + b.reasoning_tokens,
-            "total_tokens": a.total_tokens + b.total_tokens,
-            "cache_creation_input_tokens": a.cache_creation_input_tokens + b.cache_creation_input_tokens,
-            "cache_read_input_tokens": a.cache_read_input_tokens + b.cache_read_input_tokens,
-        }
-    )
-
-
 def duplicate_key(text: str) -> str:
     folded = unicodedata.normalize("NFKC", text or "").casefold()
     kept = (c if c.isspace() or c == "'" or unicodedata.category(c)[0] in "LMN" else " " for c in folded)
@@ -138,6 +126,16 @@ def _unique_items(items: List[DraftItem]) -> List[DraftItem]:
     if len(unique) < len(items):
         logger.warning("ITEM_WRITER_DUPLICATES dropped %d exact duplicate item(s)", len(items) - len(unique))
     return unique
+
+
+def _keep_positive_keying(items: List[DraftItem], request: UserRequest) -> None:
+    if any("reverse" in c.casefold() for c in request.constraints):
+        return
+    reset = [i for i, it in enumerate(items) if it.polarity == "-"]
+    for i in reset:
+        items[i].polarity = "+"
+    if reset:
+        logger.warning("ITEM_WRITER_POLARITY_RESET %d item(s) labelled reverse-keyed set to '+': %s", len(reset), reset)
 
 
 def write_items(
@@ -161,7 +159,7 @@ def write_items(
     Returns:
         Tuple of (ItemWriterResponse, TokenUsage)
     """
-    item_count = request.item_count
+    item_count = requested = request.item_count
     if overgenerate and settings.PFA_OVERGENERATE_FACTOR > 1.0:
         # Skip entirely when the user already wants a lot of items — extra
         # validation cost isn't worth it and risks the Vercel timeout.
@@ -267,27 +265,34 @@ def write_items(
     )
     if resp is not None:
         resp.items = _unique_items(resp.items)
+        _keep_positive_keying(resp.items, request)
     if quota and resp is not None:
         _canonical_facet_names(resp.items, full_mapping)
-    if not (quota and top_up and resp is not None):
+    if not (top_up and resp is not None and (quota or not request.previous_items)):
         return resp, usage
 
-    got = facet_quota_for(resp.items, full_mapping)
-    short = {name: n - got.get(name, 0) for name, n in quota.items() if got.get(name, 0) < n}
-    if not short:
-        return resp, usage
-    logger.warning("ITEM_WRITER_FACET_SHORT quota=%s got=%s topping_up=%s", quota, got, short)
-    existing = [it.item_text for it in resp.items if it.facet_name in short]
-    avoid = "Write new items that differ in wording and angle from these existing items:\n" + "\n".join(f"- {t}" for t in existing)
-    feedback = "\n\n".join(x for x in (request.human_feedback, avoid if existing else None) if x)
-    extra, extra_usage = write_items(
-        request.model_copy(update={"item_count": sum(short.values()), "human_feedback": feedback or None}),
-        evidence,
-        facet_mapping=full_mapping,
-        quota=short,
-        top_up=False,
-    )
-    if extra is not None:
+    for _ in range(1 if request.previous_items else TOP_UP_ROUNDS):
+        if quota:
+            got = facet_quota_for(resp.items, full_mapping)
+            short = {name: n - got.get(name, 0) for name, n in quota.items() if got.get(name, 0) < n}
+            missing = sum(short.values())
+        else:
+            got, short, missing = len(resp.items), None, requested - len(resp.items)
+        if missing <= 0:
+            break
+        logger.warning("ITEM_WRITER_FACET_SHORT quota=%s got=%s topping_up=%s", quota or requested, got, short or missing)
+        existing = [it.item_text for it in resp.items if not short or it.facet_name in short]
+        avoid = "Write new items that differ in wording and angle from these existing items:\n" + "\n".join(f"- {t}" for t in existing)
+        feedback = "\n\n".join(x for x in (request.human_feedback, avoid if existing else None) if x)
+        extra, extra_usage = write_items(
+            request.model_copy(update={"item_count": missing, "human_feedback": feedback or None}),
+            evidence,
+            facet_mapping=full_mapping,
+            quota=short,
+            top_up=False,
+        )
+        usage = add_usage(usage, extra_usage)
+        if extra is None:
+            break
         resp.items = _unique_items(resp.items + extra.items)
-        usage = _add_usage(usage, extra_usage)
     return resp, usage

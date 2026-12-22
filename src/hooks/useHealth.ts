@@ -8,6 +8,14 @@ export type HealthStatus = "ok" | "error" | "pending";
 export interface HealthResponse {
   status: string;
   mode?: string;
+  local_model?: string;
+  local_models?: LocalModel[];
+}
+
+export interface LocalModel {
+  name: string;
+  in_use: boolean;
+  long_prompts: boolean;
 }
 
 export function useHealth() {

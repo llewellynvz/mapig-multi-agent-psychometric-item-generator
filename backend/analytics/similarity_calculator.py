@@ -55,19 +55,22 @@ class PlagiarismDetector:
             len(generated_items), len(published_items),
         )
 
+        if settings.LOCAL_LLM_BASE_URL:
+            from backend.agents.correlation_estimator import _embedding_target
+            client_kwargs, embedding_model, _ = _embedding_target(None)
+        else:
+            client_kwargs = {"api_key": settings.OPENAI_API_KEY, "base_url": settings.OPENAI_BASE_URL or "https://api.openai.com/v1"}
+            embedding_model = "text-embedding-3-small"
         log.info(
             "PLAGIARISM_DETECTOR creating OpenAI client api_key_set=%s base_url=%s",
-            bool(settings.OPENAI_API_KEY),
-            settings.OPENAI_BASE_URL or "default",
+            bool(client_kwargs["api_key"]),
+            settings.LOCAL_LLM_BASE_URL or settings.OPENAI_BASE_URL or "default",
         )
-        client = OpenAI(
-            api_key=settings.OPENAI_API_KEY,
-            base_url=settings.OPENAI_BASE_URL or "https://api.openai.com/v1",
-        )
+        client = OpenAI(**client_kwargs)
 
         # Embed all items in a single batch
         all_texts = generated_items + published_items
-        resp = client.embeddings.create(input=all_texts, model="text-embedding-3-small")
+        resp = client.embeddings.create(input=all_texts, model=embedding_model)
         all_vecs = np.array([d.embedding for d in resp.data])
 
         # Split back into generated vs published

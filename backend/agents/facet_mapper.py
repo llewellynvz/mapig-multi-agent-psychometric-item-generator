@@ -77,31 +77,15 @@ def map_facets(
         model_provider=request.model_provider,
     )
 
-    # Post-validation: ensure item counts sum to requested total
-    total_allocated = sum(f.target_item_count for f in resp.facets)
-    if total_allocated != request.item_count:
-        logger.warning(
-            "FACET_MAPPER item_count_mismatch allocated=%d requested=%d — adjusting",
-            total_allocated, request.item_count,
-        )
-        # Adjust: distribute difference across facets
-        diff = request.item_count - total_allocated
-        if diff > 0:
-            # Under-allocated: add to first facets
-            for i in range(diff):
-                resp.facets[i % len(resp.facets)].target_item_count += 1
-        elif diff < 0:
-            # Over-allocated: subtract from last facets
-            for i in range(abs(diff)):
-                idx = len(resp.facets) - 1 - (i % len(resp.facets))
-                if resp.facets[idx].target_item_count > 1:
-                    resp.facets[idx].target_item_count -= 1
+    for facet in resp.facets:
+        facet.target_item_count = request.item_count
 
     logger.info(
-        "FACET_MAPPER done construct=%s facets=%d unidimensional=%s basis=%s",
+        "FACET_MAPPER done construct=%s facets=%d unidimensional=%s names=%s basis=%s",
         request.construct_name,
         len(resp.facets),
         resp.is_unidimensional,
+        [f.facet_name for f in resp.facets],
         resp.theoretical_basis[:60],
     )
 

@@ -248,7 +248,12 @@ The **factor sign indeterminacy** problem is handled automatically: after EFA co
 
 ### Plagiarism detection
 
-Sentence-transformer-based check against known item texts in `data/known_instrument_items/`. Items > 0.85 similar to a published item are flagged.
+Two checks compare new items with published items.
+
+- While items are written, an item whose wording is 0.80 or more similar to one of the 53 items in `data/published_item_library.json` (SWLS, Grit-S, UWES-9, CBI and MSPSS) is rewritten from scratch.
+- After the run, items 0.75 or more similar in meaning to a published item are flagged. This check uses the items in `data/known_instrument_items.py` and, in paid mode with Perplexity search, the items of a similar instrument that MAPIG finds online. Local mode skips the online search.
+
+The checks know only these instruments, so they do not guarantee that an item is original. Compare the items with the main published scales for your construct yourself.
 
 ### Statistical integrity: honest numbers or none
 
@@ -264,24 +269,24 @@ Pre-calibration statistics are only worth reporting if you can trust exactly wha
 - **Optional API-key gate** on the generation endpoints, a no-op when unset, for cost-abuse protection.
 - **Concurrency cap** that returns `429` when every slot is busy, so a burst of runs cannot exhaust the serverless budget.
 - **A wall-clock ceiling on evidence retrieval**, so a slow academic search cannot starve item generation downstream.
-- **Honest cost accounting**: per-model token counts and USD costs land in the audit trail from a single static rate table.
+- **Honest cost accounting**: per-call USD costs land in the audit trail, from OpenRouter's billed cost or dated list prices.
 
 ---
 
 ## LLM allocation & cost
 
-MAPIG is deliberately stingy with expensive models. Cheap models do the volume work; quality-critical agents always get Sonnet or better.
+MAPIG is deliberately stingy with expensive models. Cheap models do the volume work; quality-critical agents always get Sonnet or better. The paper's runs used Claude Sonnet 4.5, which Anthropic retired on 30 November 2026, so the default is now Sonnet 4.6. The "API & models" window lets you pick another Claude model.
 
 | Agent | Default model | With `use_chatgpt_critics` toggle | Why this model |
 |---|---|---|---|
-| Facet Mapper | Claude Sonnet 4.5 | Same | Construct decomposition needs reasoning. |
-| Item Writer | Claude Sonnet 4.5 | Same (always Sonnet) | Quality-critical, never downgraded. |
-| Validator | Sonnet 4.5 → Opus 4.6 (smart escalation) | GPT-4o on critic-toggle | Sonnet is fast & cheap; Opus catches what Sonnet misses on retry. |
-| Linguistic Reviewer | Claude Sonnet 4.5 | GPT-4o | Nuanced language judgments. |
-| Bias Reviewer | **GPT-5.4-mini** | GPT-4o | Fairness signals don't need a flagship model; 20× cheaper. |
-| Content Reviewer | Claude Sonnet 4.5 | GPT-4o | Construct fidelity is reasoning-heavy. |
-| Critic | **GPT-5.4-mini** | GPT-4o | 90% rule-based (zero tokens); LLM only for borderline. |
-| Meta Editor | Claude Sonnet 4.5 | Same | Surgical editing demands precision. |
+| Facet Mapper | Claude Sonnet 4.6 | Same | Construct decomposition needs reasoning. |
+| Item Writer | Claude Sonnet 4.6 | Same (always Claude) | Quality-critical, never downgraded. |
+| Validator | Sonnet 4.6 → Opus 4.6 (smart escalation) | Same (always Claude) | Sonnet is fast & cheap; Opus catches what Sonnet misses on retry. |
+| Linguistic Reviewer | Claude Sonnet 4.6 | GPT-5.2 (`CHATGPT_CRITIC_MODEL`) | Nuanced language judgments. |
+| Bias Reviewer | **GPT-5.4-mini** | GPT-5.2 (`CHATGPT_CRITIC_MODEL`) | Fairness signals don't need a flagship model; 20× cheaper. |
+| Content Reviewer | Claude Sonnet 4.6 | GPT-5.2 (`CHATGPT_CRITIC_MODEL`) | Construct fidelity is reasoning-heavy. |
+| Critic | **GPT-5.4-mini** | GPT-5.2 (`CHATGPT_CRITIC_MODEL`) | 90% rule-based (zero tokens); LLM only for borderline. |
+| Meta Editor | Claude Sonnet 4.6 | Same | Surgical editing demands precision. |
 | Persona Validator | **GPT-5.4-mini** | Same | Multiple persona calls; cost-controlled. |
 | Expert Panel (× 3) | **GPT-5.4-mini** | Same | 3 + 3 = up to 6 calls; cost-controlled. |
 | Correlation Estimator | OpenAI embeddings (`text-embedding-3-large`) | Same | Unified with PFA so adjacent statistics share one embedding space. |
@@ -293,13 +298,13 @@ MAPIG is deliberately stingy with expensive models. Cheap models do the volume w
 
 - **Smart validation tier**: Sonnet on attempt 1, Opus only on retries (~80% savings on items that pass first try).
 - **Rule-based critic**: ~90% of accept/revise decisions use 0 LLM tokens.
-- **Prompt caching**: Claude system prompts are cached (50% input cost reduction on Anthropic).
+- **Prompt caching**: Claude system prompts are cached, and cached input is billed at a tenth of the input price (a twentieth on the 5.5 models).
 - **Smart comment filtering**: Meta-editor only sees severity ≥ 3 comments (40–60% token reduction).
 - **Abbreviated payloads**: Reviewers receive a stripped UserRequest (~60% smaller than full).
 - **Selective regeneration**: Only failed items are regenerated, never the whole batch.
 - **Capped over-generation**: Item writer adds ≤ 5 extras (default factor 1.3, hard cap), not 2× — keeps validation cost bounded.
 
-**Typical run cost** (10 items, 1–2 revision rounds, expert panel + analytics): **$0.80–$1.50**.
+**Typical run cost** (10 items, 1–2 revision rounds, expert panel + analytics): **$0.80–$1.50**. The audit `total_cost` leaves out the analytics calls.
 
 ---
 
@@ -328,8 +333,7 @@ Every run produces:
 
 - `audit.thread_id`, `audit.run_id`, `audit.timestamp_utc`
 - `audit.iteration_count`, `audit.stop_reason`
-- Per-model token counts: `opus_tokens_used`, `sonnet_tokens_used`, `openai_tokens_used`, etc.
-- Per-model cost in USD: `opus_cost`, `sonnet_cost`, `openai_cost`, `chatgpt_cost`, `total_cost`
+- Per-model cost in USD: `opus_cost`, `sonnet_cost`, `openai_cost`, `chatgpt_cost`, `total_cost`. OpenRouter runs use the cost OpenRouter bills. Direct Anthropic and OpenAI runs use list prices checked 21 December 2026 (`backend/pricing.py`). Only successful writing, review and check calls are counted, and a model without a listed price logs `COST_UNPRICED`.
 - Cache metrics: `cache_read_tokens`, `cache_savings_usd`
 - Quality flags: `force_accepted_below_threshold`, `forced_scores`, `warnings` (e.g., construct/definition mismatch)
 - `iteration_history`: snapshot of every reviewer's comments per iteration (preserved across the loop, not lost)
@@ -337,6 +341,8 @@ Every run produces:
 ---
 
 ## Getting started
+
+[AGENT-READ.md](./AGENT-READ.md): give this to your agent to help you set up MAPIG.
 
 ### 1. Install dependencies
 
@@ -350,7 +356,9 @@ npm install
 
 ### 2. Configure environment
 
-Create `.env` in the repo root:
+The easiest way: start MAPIG (step 3) and open **API & models** in the top bar. It shows which keys MAPIG found, lets you choose local or paid mode, and saves your keys in `.env` in the repo root. Restart MAPIG after saving. A paid run needs two keys: OpenAI, plus Anthropic or OpenRouter for Claude. A key set in your system settings wins over `.env`, so the window asks you to change such a key there. The window is only available when MAPIG runs with `python run_dev.py` on your own computer. In paid mode Claude writes and checks the items and OpenAI runs the helper checks and text comparisons. Two lists in the window choose the main Claude model and the Claude model for check retries. The newer models in those lists are marked untested. If `.env` has `APP_MODE=openai`, saving switches it to `claude` and says so. If it has `APP_MODE=azure`, the window changes nothing, so edit `.env` by hand.
+
+Or create `.env` in the repo root by hand:
 
 ```env
 # Mode
@@ -361,7 +369,8 @@ CLAUDE_API_KEY=sk-ant-...
 OPENAI_API_KEY=sk-...
 
 # Web search
-SEARCH_PROVIDER=perplexity      # or "local" or "hybrid"
+SEARCH_PROVIDER=perplexity      # or "local", "hybrid" or "openalex"
+# To run without paid services, see "5. Local mode" below.
 PERPLEXITY_API_KEY=pplx-...
 PERPLEXITY_DOMAIN_FILTER=doi.org,psycnet.apa.org,link.springer.com,sciencedirect.com,onlinelibrary.wiley.com,tandfonline.com,journals.sagepub.com,academic.oup.com,cambridge.org
 ```
@@ -369,18 +378,67 @@ PERPLEXITY_DOMAIN_FILTER=doi.org,psycnet.apa.org,link.springer.com,sciencedirect
 ### 3. Run locally
 
 ```bash
-npm run dev      # runs Next.js (port 3000) + uvicorn backend (port 8000) together
+python run_dev.py      # runs Next.js (port 3000) + uvicorn backend (port 8000) together
 ```
 
 The app is available at `http://localhost:3000`. API docs at `http://localhost:8000/docs`.
 
+`run_dev.py` needs a Python that has MAPIG's packages. If the Python you start it with lacks them, it looks for a virtual environment in a folder named `venv` or `.venv` in the repo, or `venv` one level up, and restarts with that one. If it finds none, it stops and says so. With Poetry, start it with `poetry run python run_dev.py`.
+
 ### 4. Mock mode (for development without API costs)
 
 ```bash
-APP_MODE=mock SEARCH_PROVIDER=local npm run dev
+APP_MODE=mock SEARCH_PROVIDER=local python run_dev.py
 ```
 
 The full pipeline runs end-to-end with deterministic stub responses — perfect for UI development or running the Playwright E2E.
+
+### 5. Local mode (no paid services)
+
+Local mode runs every agent and every embedding on your own computer with [Ollama](https://ollama.com). The literature search goes online to OpenAlex, which is free, and the development server downloads the page fonts from Google. No paid API key is needed.
+
+Requirements: Python 3.11 or 3.12, Node.js 20.9 or later, and Ollama. We tested local mode on Windows 11 with an 8 GB laptop GPU and 96 GB of RAM.
+
+1. Install the dependencies (step 1 above).
+2. Get the models:
+
+   ```bash
+   ollama pull gemma4:e2b
+   ollama pull embeddinggemma
+   ollama create gemma4-e2b-mapig -f ollama/Modelfile
+   ```
+
+   The Modelfile sets a context window of 32,768 tokens. Without it, Ollama can cut MAPIG's long prompts short without an error.
+3. Start Ollama, start MAPIG with `python run_dev.py`, and open `http://localhost:3000`.
+4. Open **API & models** in the top bar, choose local models, save, and restart MAPIG.
+
+If Ollama is closed or a model is missing when MAPIG starts in local mode, MAPIG still starts, refuses to run, and the **API & models** window says what is missing. To set local mode by hand, put this line in `.env` in the repo root:
+
+```env
+LOCAL_LLM_BASE_URL=http://127.0.0.1:11434/v1
+```
+
+The setup screen lists the chat models installed in Ollama, marks the one in use and flags each model whose Modelfile lacks `num_ctx 32768`. To use another local model, set `LOCAL_LLM_MODEL` in `.env` and restart MAPIG.
+
+When `LOCAL_LLM_BASE_URL` is set, MAPIG checks at startup that Ollama runs and has both models. It also sets these values, whatever else `.env` holds:
+
+- `APP_MODE=claude` and `SEARCH_PROVIDER=openalex`
+- `AZURE_TEST_OVERRIDE=false`
+- every paid API key and paid service address replaced with a placeholder or cleared
+
+The backend log names each setting it changed, and warns if `LOCAL_LLM_BASE_URL` points to another computer. Other settings you can change:
+
+| Setting | Default in local mode | Use |
+|---|---|---|
+| `LOCAL_LLM_MODEL` | `gemma4-e2b-mapig` | An Ollama chat model built from a Modelfile with `num_ctx 32768`, as in `ollama/Modelfile`. We tested `gemma4-e2b-mapig`. Other models may fail or run slowly. |
+| `LOCAL_EMBEDDING_MODEL` | `embeddinggemma` | The embedding model. |
+| `DEDUP_THRESHOLD` | `0.913` with any `embeddinggemma` tag | The duplicate cut-off, calibrated to match the paid embedding model at 0.85. Recalibrate it if you change the embedding model. |
+| `PIPELINE_TIME_BUDGET_SECS` | `14400` | The time limit for one run. |
+| `LOCAL_LLM_TIMEOUT` | `900` | The time limit in seconds for one model call. |
+| `LOCAL_LLM_REASONING_EFFORT` | unset | Set `none` to turn off thinking in models that think. |
+| `OPENALEX_API_KEY` | unset | A free OpenAlex key raises the daily search limit. |
+
+On the test computer one run took about 7 minutes with `gemma4-e2b-mapig` and about 35 minutes with a 12B model. Local mode runs one generation at a time. `run_dev.py` turns off automatic reloading in local mode, because a reload would stop a long run. If the search returns little or no evidence, the live log and the quality checks panel show a warning.
 
 ---
 
@@ -537,7 +595,7 @@ MAPIG ships as a **single Vercel project** — Next.js at the repo root, FastAPI
 
 | Field | Default | Description |
 |---|---|---|
-| `item_count` | 10 | Number of items to generate (range 2–50). |
+| `item_count` | 5 | Number of items to generate for each facet (range 2–50). A multi-dimensional construct with 4 facets and `item_count` 3 gets 12 items. |
 | `constraints` | `[]` | Additional rules. **Always combined with** the standard baseline (no double-barreled, no idioms, minimize reading level, positively keyed). |
 | `construct_exclusions` | none | What this construct is NOT — neighboring constructs. |
 | `cultural_group` | none | Triggers culturally-relevant evidence search + persona generation. |
@@ -548,7 +606,7 @@ MAPIG ships as a **single Vercel project** — Next.js at the repo root, FastAPI
 | `human_feedback` | none | Free text from a previous round. |
 | `previous_items` | `[]` | Items from a previous round to refine. |
 | `model_provider` | `claude` | `claude` or `openai`. |
-| `use_chatgpt_critics` | false | Use GPT-4o for reviewer agents (cost comparison mode). |
+| `use_chatgpt_critics` | false | Use `CHATGPT_CRITIC_MODEL` (GPT-5.2) for the reviewer agents (cost comparison mode). |
 | `use_gpt52_analytics` | false | Enable GPT-5.2 reasoning models for analytics. |
 
 ### Output structure

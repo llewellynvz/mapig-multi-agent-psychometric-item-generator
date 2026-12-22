@@ -66,6 +66,8 @@ def active_embedding_model(requested: Optional[str] = None) -> str:
     model, so statistics must report the space they were computed in rather
     than the one that was asked for.
     """
+    if settings.LOCAL_LLM_BASE_URL:
+        return settings.LOCAL_EMBEDDING_MODEL
     deployment = _azure_embedding_deployment()
     if deployment:  # TEMPORARY — remove with the Azure evaluation switch
         return f"azure/{deployment}"
@@ -74,6 +76,8 @@ def active_embedding_model(requested: Optional[str] = None) -> str:
 
 def _embedding_target(model: Optional[str]) -> tuple:
     """Return (client_kwargs, model_name, is_azure) for an embeddings call."""
+    if settings.LOCAL_LLM_BASE_URL:
+        return {"api_key": "local", "base_url": settings.LOCAL_LLM_BASE_URL}, settings.LOCAL_EMBEDDING_MODEL, False
     deployment = _azure_embedding_deployment()
     if deployment:  # TEMPORARY — remove with the Azure evaluation switch
         return (

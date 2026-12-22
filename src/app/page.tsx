@@ -30,6 +30,7 @@ import { formToRequest, generateItemsStream, GenerateError } from "@/lib/generat
 import type { InstrumentSetupFormValues } from "@/lib/schemas";
 import type { FinalOutput, UserRequest } from "@/lib/types";
 import { useRunRecovery } from "@/hooks/useRunRecovery";
+import { useHealth } from "@/hooks/useHealth";
 import { useSessionPersistence, type RunKind } from "@/hooks/useSessionPersistence";
 
 function deriveRunKind(request: UserRequest): RunKind {
@@ -38,6 +39,7 @@ function deriveRunKind(request: UserRequest): RunKind {
 
 export default function HomePage() {
   const { toast } = useToast();
+  const health = useHealth().data;
   const formRef = React.useRef<{ setErrorsFromApi: (detail: unknown) => void } | null>(null);
   const {
     hasRestored,
@@ -352,6 +354,8 @@ export default function HomePage() {
               isPending={mutation.isPending}
               threadIdInput={threadIdInput}
               onThreadIdChange={setThreadIdInput}
+              localModel={health?.local_model}
+              localModels={health?.local_models}
             />
             <SurfaceCard className="border-cyan-300/70">
               <CardHeader className="border-b border-border/60">

@@ -56,8 +56,8 @@ class UserRequest(BaseModel):
     response_scale: str = Field(..., min_length=2, description="Response scale, e.g., 5-point Likert.")
 
     item_count: conint(ge=2, le=50) = Field(
-        default=10,
-        description="Number of items to generate. Minimum 2, maximum 50.",
+        default=5,
+        description="Number of items to generate for each facet. Minimum 2, maximum 50.",
     )
 
     min_items_per_facet: conint(ge=1, le=10) = Field(
@@ -597,18 +597,18 @@ class AuditMetadata(BaseModel):
     # Cost tracking (optional, calculated at finalization)
     opus_cost: Optional[float] = Field(default=None, description="Claude Opus API cost in USD")
     sonnet_cost: Optional[float] = Field(default=None, description="Claude Sonnet API cost in USD")
-    openai_cost: Optional[float] = Field(default=None, description="OpenAI API cost in USD (GPT-4o-mini)")
-    chatgpt_cost: Optional[float] = Field(default=None, description="ChatGPT API cost in USD (GPT-4o for critics toggle)")
-    total_cost: Optional[float] = Field(default=None, description="Total API cost in USD")
+    openai_cost: Optional[float] = Field(default=None, description="Cost in USD of OpenAI models with mini in the name (helper calls)")
+    chatgpt_cost: Optional[float] = Field(default=None, description="Cost in USD of other OpenAI models (GPT-5.2 critics or OpenAI provider)")
+    total_cost: Optional[float] = Field(default=None, description="Total API cost in USD for the writing, review and check calls")
 
     # Smart validation tracking (Strategy C)
     smart_validation_used: Optional[bool] = Field(default=None, description="Whether smart validation (Sonnet→Opus) was used")
     validation_model_used: Optional[str] = Field(default=None, description="Model used for validation (sonnet/opus)")
 
     # Phase 10: GPT-5.2 cost tracking
-    gpt52_reasoning_cost: Optional[float] = Field(default=None, description="GPT-5.2 reasoning token cost in USD")
-    gpt52_output_cost: Optional[float] = Field(default=None, description="GPT-5.2 output token cost in USD")
-    analytics_budget_exceeded: Optional[bool] = Field(default=None, description="Whether analytics budget cap was exceeded")
+    gpt52_reasoning_cost: Optional[float] = Field(default=None, description="No longer set; kept so older audit files still load")
+    gpt52_output_cost: Optional[float] = Field(default=None, description="No longer set; kept so older audit files still load")
+    analytics_budget_exceeded: Optional[bool] = Field(default=None, description="No longer set; kept so older audit files still load")
 
     # Prompt caching metrics
     cache_read_tokens: Optional[int] = Field(default=None, description="Total cached input tokens (Anthropic + OpenAI)")

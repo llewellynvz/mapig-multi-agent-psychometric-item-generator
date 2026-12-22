@@ -1,0 +1,304 @@
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from backend import graph
+from backend.agents import item_writer, pfa_estimator
+from backend.agents.llm_utils import TokenUsage
+from backend.schemas import (
+    DraftItem,
+    FacetDefinition,
+    FacetMapperResponse,
+    FactorLoading,
+    ItemWriterResponse,
+    MetaEditorResponse,
+    PFAResult,
+    RevisionPlan,
+    UserRequest,
+)
+
+FACETS = ("Vigor", "Dedication", "Absorption")
+COPY = "I am proud of the work I do."
+
+
+def _item(text, facet):
+    return DraftItem(item_text=text, construct_name="Work engagement", rationale="Targets the facet.", facet_name=facet)
+
+
+def _items():
+    return [_item(f"{f} original item {i}", f) for f in FACETS for i in range(3)]
+
+
+def _mapping():
+    return FacetMapperResponse(
+        is_unidimensional=False,
+        facets=[
+            FacetDefinition(facet_name=f, facet_description=f"{f} description", exclusions="not the others", target_item_count=3)
+            for f in FACETS
+        ],
+        theoretical_basis="Schaufeli et al. (2006) UWES",
+    )
+
+
+def _state(items):
+    return {
+        "user_request": UserRequest(
+            construct_name="Work engagement", construct_definition="A positive work-related state of mind with three facets.",
+            target_population="Employees", response_scale="7-point frequency", item_count=9,
+        ),
+        "facet_mapping": _mapping(),
+        "draft_items": items,
+        "evidence": [],
+        "validation_results": [],
+    }
+
+
+def _guard_on(monkeypatch):
+    monkeypatch.setattr(graph.settings, "APP_MODE", "claude")
+    monkeypatch.setattr(graph.settings, "DERIVATIVE_GUARD_ENABLED", True)
+    monkeypatch.setattr(graph.settings, "DEDUP_ENABLED", False)
+
+
+def _fake_writer(monkeypatch, make_items):
+    calls = []
+
+    def fake(request, evidence, facet_mapping=None, quota=None, **kwargs):
+        calls.append(quota)
+        usage = TokenUsage(input_tokens=10, output_tokens=5, total_tokens=15, model_name="claude-sonnet-4-5")
+        return ItemWriterResponse(items=make_items(quota)), usage
+
+    monkeypatch.setattr(item_writer, "write_items", fake)
+    return calls
+
+
+def _pfa(items):
+    return PFAResult(
+        embedding_model="test", n_items=len(items), n_factors=3, factor_recovery_rate=1.0,
+        loadings=[
+            FactorLoading(item_index=i, item_text=it.item_text, loadings=[0.5, 0.1, 0.1], parent_factor=0,
+                          primary_loading=0.5, primary_factor=0, is_well_loaded=True)
+            for i, it in enumerate(items)
+        ],
+    )
+
+
+def test_meta_editor_copy_is_rewritten_not_deleted(monkeypatch):
+    _guard_on(monkeypatch)
+    revised = _items()
+    revised[3] = _item(COPY, "Dedication")
+    monkeypatch.setattr(graph, "revise_items", lambda **kw: (
+        MetaEditorResponse(revision_plan=RevisionPlan(summary="ok"), revised_items=revised),
+        TokenUsage(total_tokens=100, model_name="claude-sonnet-4-5"),
+    ))
+    calls = _fake_writer(monkeypatch, lambda quota: [_item(f"Fresh {f} item", f) for f, n in quota.items() for _ in range(n)])
+
+    out = graph.meta_editor_node(_state(_items()))
+
+    texts = [it.item_text for it in out["draft_items"]]
+    assert COPY not in texts and "Fresh Dedication item" in texts
+    assert [it.facet_name for it in out["draft_items"]] == [f for f in FACETS for _ in range(3)]
+    assert calls == [{"Dedication": 1}]
+    assert out["sonnet_tokens_used"] == 115
+
+
+def test_writer_returning_too_few_leaves_copy_for_final_check(monkeypatch):
+    _guard_on(monkeypatch)
+    monkeypatch.setattr(graph.settings, "PFA_ENABLED", False)
+    items = _items()
+    items[3] = _item(COPY, "Dedication")
+    _fake_writer(monkeypatch, lambda quota: [])
+
+    token_update = graph._guard_items(items, _state(items), {})
+    assert items[3].item_text == COPY
+
+    final = graph.finalize_node(_state(items))["final_output"].final_items
+    assert len(final) == 8 and COPY not in [it.item_text for it in final]
+    assert token_update["sonnet_tokens_used"] > 0
+
+
+def test_finalize_rescores_pfa_on_shipped_items(monkeypatch):
+    _guard_on(monkeypatch)
+    monkeypatch.setattr(graph.settings, "PFA_ENABLED", True)
+    shipped = _items()
+    scored = _items()
+    scored[0] = _item("Item text before expert revision", "Vigor")
+    seen = []
+
+    def fake_run_pfa(items, facet_mapping=None, **kwargs):
+        seen.append([it.item_text for it in items])
+        return _pfa(items)
+
+    monkeypatch.setattr(pfa_estimator, "run_pfa", fake_run_pfa)
+    state = {**_state(shipped), "pfa_pruning_result": _pfa(scored)}
+
+    out = graph.finalize_node(state)
+
+    assert seen == [[it.item_text for it in shipped]]
+    assert out["final_output"].pfa_result is out["pfa_pruning_result"]
+    assert [ld.item_text for ld in out["pfa_pruning_result"].loadings] == seen[0]
+
+    seen.clear()
+    unchanged = graph.finalize_node({**_state(shipped), "pfa_pruning_result": _pfa(shipped)})
+    assert seen == [] and unchanged["pfa_pruning_result"].loadings[0].item_text == shipped[0].item_text
+
+
+def test_expert_revision_copy_is_rewritten(monkeypatch):
+    _guard_on(monkeypatch)
+    revised = _items()
+    revised[4] = _item(COPY, "Dedication")
+    monkeypatch.setattr(graph, "revise_items", lambda **kw: (
+        MetaEditorResponse(revision_plan=RevisionPlan(summary="ok", edits=[]), revised_items=revised),
+        TokenUsage(total_tokens=100, model_name="claude-sonnet-4-5"),
+    ))
+    calls = _fake_writer(monkeypatch, lambda quota: [_item(f"Fresh {f} item", f) for f, n in quota.items() for _ in range(n)])
+    consensus = SimpleNamespace(consensus_revisions=SimpleNamespace(edits=["edit"]))
+
+    out = graph.expert_revision_node({**_state(_items()), "expert_consensus": consensus})
+
+    assert COPY not in [it.item_text for it in out["draft_items"]]
+    assert calls == [{"Dedication": 1}]
+
+
+def test_guard_skipped_when_time_is_short(monkeypatch):
+    _guard_on(monkeypatch)
+    items = _items()
+    items[3] = _item(COPY, "Dedication")
+    calls = _fake_writer(monkeypatch, lambda quota: [])
+
+    graph._guard_items(items, {**_state(items), "_start_time": time.time() - graph._VERCEL_MAX_DURATION}, {})
+
+    assert calls == [] and items[3].item_text == COPY
+
+
+def test_failed_rescore_reports_no_recovery_and_warns(monkeypatch):
+    _guard_on(monkeypatch)
+    monkeypatch.setattr(graph.settings, "PFA_ENABLED", True)
+    scored = _items()
+    scored[0] = _item("Item text before expert revision", "Vigor")
+
+    def broken(items, facet_mapping=None, **kwargs):
+        raise RuntimeError("embedding call failed")
+
+    monkeypatch.setattr(pfa_estimator, "run_pfa", broken)
+    out = graph.finalize_node({**_state(_items()), "pfa_pruning_result": _pfa(scored)})
+
+    assert out["pfa_pruning_result"] is None
+    assert any("not re-scored" in w for w in out["final_output"].audit.warnings)
+
+
+def test_rewrite_sees_other_items_and_never_repeats_one(monkeypatch):
+    _guard_on(monkeypatch)
+    items = _items()
+    items[3] = _item(COPY, "Dedication")
+    seen_feedback = []
+
+    def fake(request, evidence, facet_mapping=None, quota=None, **kwargs):
+        seen_feedback.append(request.human_feedback)
+        text = "Vigor original item 0" if len(seen_feedback) == 1 else "Fresh Dedication item"
+        return ItemWriterResponse(items=[_item(text, "Dedication")]), TokenUsage(total_tokens=15, model_name="claude-sonnet-4-5")
+
+    monkeypatch.setattr(item_writer, "write_items", fake)
+    graph._guard_items(items, _state(items), {})
+
+    texts = [it.item_text for it in items]
+    assert len(texts) == len(set(texts)) and "Fresh Dedication item" in texts and COPY not in texts
+    assert "Vigor original item 0" in seen_feedback[0] and COPY not in seen_feedback[0].split("stay in the scale")[1]
+
+
+def test_regeneration_keeps_old_item_when_replacement_repeats_another(monkeypatch):
+    monkeypatch.setattr(graph.settings, "APP_MODE", "claude")
+    items = _items()
+
+    def fake(request, evidence, facet_mapping=None, quota=None, **kwargs):
+        return ItemWriterResponse(items=[_item("Vigor original item 1", "Vigor")]), TokenUsage(total_tokens=15, model_name="claude-sonnet-4-5")
+
+    monkeypatch.setattr(item_writer, "write_items", fake)
+    out = graph.regenerate_items_node({**_state(items), "failed_item_indices": [0], "validation_results": []})
+
+    assert [it.item_text for it in out["draft_items"]] == [it.item_text for it in items]
+
+
+def test_meta_editor_revision_that_repeats_an_item_is_undone(monkeypatch):
+    _guard_on(monkeypatch)
+    before = _items()
+    revised = _items()
+    revised[1] = _item("Vigor original item 0", "Vigor")
+    monkeypatch.setattr(graph, "revise_items", lambda **kw: (
+        MetaEditorResponse(revision_plan=RevisionPlan(summary="ok"), revised_items=revised),
+        TokenUsage(total_tokens=100, model_name="claude-sonnet-4-5"),
+    ))
+
+    out = graph.meta_editor_node(_state(before))
+
+    assert [it.item_text for it in out["draft_items"]] == [it.item_text for it in before]
+
+
+def test_final_copy_delete_warns_when_a_facet_falls_below_floor(monkeypatch):
+    _guard_on(monkeypatch)
+    monkeypatch.setattr(graph.settings, "PFA_ENABLED", False)
+    items = _items()
+    items[3] = _item(COPY, "Dedication")
+
+    final = graph.finalize_node(_state(items))["final_output"]
+
+    assert any("after the final copy check" in w and "Dedication" in w for w in final.audit.warnings)
+    assert not any("in the final set" in w and "Dedication" in w for w in final.audit.warnings)
+
+
+def test_local_mode_exports_no_costs(monkeypatch):
+    _guard_on(monkeypatch)
+    monkeypatch.setattr(graph.settings, "PFA_ENABLED", False)
+    calls = [
+        TokenUsage(model_name=name, input_tokens=200_000, output_tokens=50_000, total_tokens=250_000,
+                   cache_read_input_tokens=100_000)
+        for name in ("claude-opus-4-6", "claude-sonnet-4-6", "gpt-5.2", "gpt-5.4-mini")
+    ]
+    fields = ("opus_cost", "sonnet_cost", "chatgpt_cost", "openai_cost", "total_cost", "cache_savings_usd")
+
+    def run_audit():
+        state = _state(_items())
+        for usage in calls:
+            state = {**state, **graph._accumulate_tokens(state, usage)}
+        return graph.finalize_node(state)["final_output"].audit
+
+    monkeypatch.setattr(graph.settings, "LOCAL_LLM_BASE_URL", None)
+    paid = run_audit()
+    assert all(getattr(paid, f) is not None for f in fields)
+    assert paid.total_cost == pytest.approx(paid.opus_cost + paid.sonnet_cost + paid.chatgpt_cost + paid.openai_cost, abs=0.02)
+
+    monkeypatch.setattr(graph.settings, "LOCAL_LLM_BASE_URL", "http://localhost:11434/v1")
+    local = run_audit()
+    assert [getattr(local, f) for f in fields] == [None] * len(fields)
+
+
+def test_short_scale_warns_for_missing_facets_and_count(monkeypatch):
+    _guard_on(monkeypatch)
+    monkeypatch.setattr(graph.settings, "PFA_ENABLED", False)
+    items = [_item("Vigor original item 0", "Vigor"), _item("Vigor original item 1", "Vigor")]
+
+    warnings = graph.finalize_node(_state(items))["final_output"].audit.warnings
+
+    assert any("'Vigor' has 2 item(s) in the final set" in w for w in warnings)
+    assert any("'Dedication' has 0 item(s) in the final set" in w for w in warnings)
+    assert any("final set has 2 item(s) for 9 requested" in w for w in warnings)
+
+
+def test_complete_scale_has_no_short_scale_warning(monkeypatch):
+    _guard_on(monkeypatch)
+    monkeypatch.setattr(graph.settings, "PFA_ENABLED", False)
+
+    warnings = graph.finalize_node(_state(_items()))["final_output"].audit.warnings
+
+    assert not any("in the final set" in w or "requested" in w for w in warnings)
+
+
+def test_unidimensional_mapping_with_facets_gets_no_facet_warning(monkeypatch):
+    _guard_on(monkeypatch)
+    monkeypatch.setattr(graph.settings, "PFA_ENABLED", False)
+    state = _state([_item(f"Untagged item {i}", None) for i in range(9)])
+    state["facet_mapping"] = _mapping().model_copy(update={"is_unidimensional": True})
+
+    warnings = graph.finalize_node(state)["final_output"].audit.warnings
+
+    assert not any("in the final set" in w or "requested" in w for w in warnings)

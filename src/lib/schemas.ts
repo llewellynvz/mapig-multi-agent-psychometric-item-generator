@@ -95,7 +95,7 @@ export const defaultInstrumentSetup: InstrumentSetupFormValues = {
   construct_definition: "",
   target_population: "",
   response_scale: RESPONSE_SCALE_PRESETS[0],
-  item_count: 10,
+  item_count: 5,
   constraints: [...DEFAULT_CONSTRAINTS],
   cultural_group: "",
   construct_exclusions: "",

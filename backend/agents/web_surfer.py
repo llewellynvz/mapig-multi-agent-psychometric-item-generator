@@ -199,6 +199,8 @@ _SURF_DEADLINE_S = 120.0
 
 def surf(request: UserRequest) -> RetrievalResponse:
     """Use Perplexity academic search to retrieve evidence chunks."""
+    if settings.LOCAL_LLM_BASE_URL:
+        raise RuntimeError("LOCAL_LLM_BASE_URL is set: use SEARCH_PROVIDER=openalex or local, not Perplexity.")
     if not settings.PERPLEXITY_API_KEY:
         raise RuntimeError(
             "PERPLEXITY_API_KEY is not set but SEARCH_PROVIDER requires Perplexity."

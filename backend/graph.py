@@ -6,6 +6,7 @@ import concurrent.futures
 import datetime as _dt
 import time as _time
 import uuid
+from types import SimpleNamespace
 from typing import Any, Dict, List, Literal, Optional
 
 from typing_extensions import TypedDict
@@ -24,6 +25,7 @@ from backend.agents.linguistic_reviewer import review_linguistic
 from backend.agents.meta_editor import DISCARDED_PASS_PREFIX, revise_items
 from backend.agents.retrieval_agent import retrieve_evidence
 from backend.agents.llm_utils import TokenUsage
+from backend.pricing import call_cost
 from backend.schemas import (
     AbbreviatedRequest,
     AuditMetadata,
@@ -59,48 +61,50 @@ def _accumulate_tokens(state: GraphState, usage: TokenUsage) -> dict:
         usage: Token usage from LLM call
 
     Returns:
-        Dict with updated token counters
+        Dict with updated token counters and per-group cost in USD
     """
     model_name = usage.model_name.lower()
     opus_tokens = state.get("opus_tokens_used", 0)
     sonnet_tokens = state.get("sonnet_tokens_used", 0)
     openai_tokens = state.get("openai_tokens_used", 0)
     chatgpt_tokens = state.get("chatgpt_tokens_used", 0)
-    gpt52_tokens = state.get("gpt52_tokens_used", 0)
-    gpt52_reasoning = state.get("gpt52_reasoning_tokens", 0)
-    gpt52_output = state.get("gpt52_output_tokens", 0)
+    cost_usd = dict(state.get("cost_usd") or {})
 
     # Accumulate cache metrics
     cache_read = state.get("cache_read_tokens", 0) + getattr(usage, "cache_read_input_tokens", 0)
     cache_creation = state.get("cache_creation_tokens", 0) + getattr(usage, "cache_creation_input_tokens", 0)
 
-    # Phase 7: GPT-5.2 routing with separate reasoning tracking
-    if "gpt-5.2" in model_name:
-        gpt52_tokens += usage.total_tokens
-        gpt52_reasoning += getattr(usage, "reasoning_tokens", 0)
-        gpt52_output += usage.output_tokens
-    elif "opus" in model_name:
+    if "opus" in model_name:
+        group = "opus"
         opus_tokens += usage.total_tokens
     elif "sonnet" in model_name or "claude" in model_name:
+        group = "sonnet"
         sonnet_tokens += usage.total_tokens
-    elif "gpt-4o" in model_name and "mini" not in model_name:
-        # GPT-4o (not mini) - used for ChatGPT critics toggle
+    elif ("gpt" in model_name or "openai" in model_name) and "mini" not in model_name:
+        group = "chatgpt"
         chatgpt_tokens += usage.total_tokens
     elif "gpt" in model_name or "openai" in model_name:
-        # Other OpenAI models (e.g., GPT-4o-mini from overrides)
+        group = "openai"
         openai_tokens += usage.total_tokens
     else:
         # Unknown model - add to sonnet as fallback
+        group = "sonnet"
         sonnet_tokens += usage.total_tokens
+
+    if usage.total_tokens and not settings.LOCAL_LLM_BASE_URL:
+        priced = call_cost(usage)
+        if priced is None:
+            logger.warning("COST_UNPRICED model=%s tokens=%d", usage.model_name, usage.total_tokens)
+        else:
+            cost_usd[group] = cost_usd.get(group, 0.0) + priced[0]
+            cost_usd["saved"] = cost_usd.get("saved", 0.0) + priced[1]
 
     return {
         "opus_tokens_used": opus_tokens,
         "sonnet_tokens_used": sonnet_tokens,
         "openai_tokens_used": openai_tokens,
         "chatgpt_tokens_used": chatgpt_tokens,
-        "gpt52_tokens_used": gpt52_tokens,
-        "gpt52_reasoning_tokens": gpt52_reasoning,
-        "gpt52_output_tokens": gpt52_output,
+        "cost_usd": cost_usd,
         "cache_read_tokens": cache_read,
         "cache_creation_tokens": cache_creation,
     }
@@ -172,10 +176,7 @@ class GraphState(TypedDict, total=False):
     sonnet_tokens_used: int
     openai_tokens_used: int
     chatgpt_tokens_used: int
-    # Phase 7: GPT-5.2 token tracking
-    gpt52_tokens_used: int
-    gpt52_reasoning_tokens: int
-    gpt52_output_tokens: int
+    cost_usd: Dict[str, float]
     # Phase 10: Whether GPT-5.2 is enabled for analytics
     gpt52_analytics_enabled: bool
 
@@ -206,7 +207,7 @@ def _utc_now() -> str:
     return _dt.datetime.now(tz=_dt.timezone.utc).isoformat()
 
 
-_VERCEL_MAX_DURATION = 1800
+_VERCEL_MAX_DURATION = settings.PIPELINE_TIME_BUDGET_SECS
 
 
 def _remaining_seconds(state: GraphState) -> float:
@@ -324,9 +325,7 @@ def init_run(state: GraphState) -> GraphState:
             "sonnet_tokens_used": 0,
             "openai_tokens_used": 0,
             "chatgpt_tokens_used": 0,
-            "gpt52_tokens_used": 0,
-            "gpt52_reasoning_tokens": 0,
-            "gpt52_output_tokens": 0,
+            "cost_usd": {},
             "gpt52_analytics_enabled": state.get("user_request").use_gpt52_analytics if state.get("user_request") and hasattr(state.get("user_request"), "use_gpt52_analytics") else False,
             "cache_read_tokens": 0,
             "cache_creation_tokens": 0,
@@ -351,6 +350,13 @@ def retrieve_node(state: GraphState) -> GraphState:
                 if e.source_id not in seen:
                     evidence.append(e)
                     seen.add(e.source_id)
+        elif settings.SEARCH_PROVIDER == "openalex":
+            from backend.agents.openalex_search import surf_openalex
+            seen = {e.source_id for e in evidence}
+            for e in surf_openalex(state["user_request"]).evidence:
+                if e.source_id not in seen:
+                    evidence.append(e)
+                    seen.add(e.source_id)
 
         web_count = len(evidence) - local_count
         logger.info(f"EVIDENCE_DEPTH total={len(evidence)} web={web_count} local={local_count}")
@@ -372,12 +378,15 @@ def _check_item_diversity(items: List[DraftItem]) -> None:
     try:
         from openai import OpenAI
         import numpy as np
-        client = OpenAI(
-            api_key=settings.OPENAI_API_KEY,
-            base_url=settings.OPENAI_BASE_URL or "https://api.openai.com/v1",
-        )
+        if settings.LOCAL_LLM_BASE_URL:
+            from backend.agents.correlation_estimator import _embedding_target
+            client_kwargs, embedding_model, _ = _embedding_target(None)
+        else:
+            client_kwargs = {"api_key": settings.OPENAI_API_KEY, "base_url": settings.OPENAI_BASE_URL or "https://api.openai.com/v1"}
+            embedding_model = settings.EMBEDDING_MODEL
+        client = OpenAI(**client_kwargs)
         texts = [it.item_text for it in items]
-        resp = client.embeddings.create(input=texts, model=settings.EMBEDDING_MODEL)
+        resp = client.embeddings.create(input=texts, model=embedding_model)
         vecs = np.array([d.embedding for d in resp.data])
         norms = np.linalg.norm(vecs, axis=1, keepdims=True)
         norms = np.where(norms == 0, 1, norms)
@@ -408,11 +417,14 @@ def facet_mapper_node(state: GraphState) -> GraphState:
         logger.info("ELAPSED %.0fs at facet_mapper_node", _VERCEL_MAX_DURATION - _remaining_seconds(state))
         from backend.agents.facet_mapper import map_facets
 
-        resp, usage = map_facets(state["user_request"], state.get("evidence", []))
+        request = state["user_request"]
+        resp, usage = map_facets(request, state.get("evidence", []))
         token_update = _accumulate_tokens(state, usage)
+        total = sum(max(f.target_item_count, request.min_items_per_facet) for f in resp.facets)
 
         return {
             "facet_mapping": resp,
+            "user_request": request.model_copy(update={"item_count": total}),
             **token_update,
         }
 
@@ -645,12 +657,13 @@ def validation_node(state: GraphState) -> Command[Literal["regenerate_items_node
         # already burned 150s+ and validation still failed, a third attempt
         # virtually guarantees a Vercel timeout. Force-accept now and let the
         # downstream nodes (reviewers + meta-editor + PFA + finalize) run.
-        budget_exhausted = rem_sec < 60 or elapsed > 150
+        bail_after = 150 * _VERCEL_MAX_DURATION / 1800
+        budget_exhausted = rem_sec < 60 or elapsed > bail_after
         if attempt >= max_attempts or budget_exhausted:
             # Max retries exhausted or time budget low; accept best available
             if rem_sec < 60:
                 logger.warning(f"Vercel budget low ({rem_sec:.0f}s left). Skipping item regeneration.")
-            elif elapsed > 150:
+            elif elapsed > bail_after:
                 logger.warning(
                     f"VALIDATION_BAIL_EARLY elapsed={elapsed:.0f}s remaining={rem_sec:.0f}s "
                     f"(attempt={attempt}/{max_attempts}). Force-accepting to leave budget for downstream steps."
@@ -1118,15 +1131,24 @@ def _droppable_position(
     original_index_of: list[int],
     min_per_facet: int,
     is_unidimensional: bool,
+    facet_mapping=None,
 ) -> int | None:
+    from backend.agents.item_writer import _facet_key
+    from backend.agents.pfa_pruning import _unmapped_positions
+
+    free = set() if is_unidimensional else (
+        set(_unmapped_positions(current, facet_mapping)) | {i for i, it in enumerate(current) if not it.facet_name}
+    )
     facet_counts: dict[str, int] = {}
     for it in current:
-        key = it.facet_name or ""
+        key = _facet_key(it.facet_name)
         facet_counts[key] = facet_counts.get(key, 0) + 1
-    by_score = sorted(range(len(current)), key=lambda i: scores.get(original_index_of[i], 0.0))
+    by_score = sorted(
+        range(len(current)),
+        key=lambda i: (i not in free, scores.get(original_index_of[i], 0.0)),
+    )
     for pos in by_score:
-        facet_key = current[pos].facet_name or ""
-        if is_unidimensional or facet_counts.get(facet_key, 0) > min_per_facet:
+        if is_unidimensional or pos in free or facet_counts.get(_facet_key(current[pos].facet_name), 0) > min_per_facet:
             return pos
     return None
 
@@ -1137,6 +1159,7 @@ def _fallback_trim_to_target(
     validation_results: list,
     min_per_facet: int = 1,
     is_unidimensional: bool = False,
+    facet_mapping=None,
 ) -> tuple[list, list[int]]:
     """Trim items to target count by validator weighted_score when PFA cannot.
 
@@ -1157,7 +1180,7 @@ def _fallback_trim_to_target(
 
     while len(current) > target:
         drop_pos = _droppable_position(
-            current, scores, original_index_of, min_per_facet, is_unidimensional
+            current, scores, original_index_of, min_per_facet, is_unidimensional, facet_mapping
         )
         if drop_pos is None:
             logger.warning(
@@ -1237,14 +1260,23 @@ def pfa_pruning_node(state: GraphState) -> GraphState:
                 min_per_facet=min_per_facet,
             )
             if len(kept) > target:
+                dropped_set = set(dropped)
+                remaining = [i for i in range(len(items)) if i not in dropped_set]
+                position_of = {orig: pos for pos, orig in enumerate(remaining)}
+                rescored = [
+                    SimpleNamespace(item_index=position_of[v.item_index], weighted_score=getattr(v, "weighted_score", 0.0))
+                    for v in state.get("validation_results") or []
+                    if getattr(v, "item_index", None) in position_of
+                ]
                 kept, extra_dropped = _fallback_trim_to_target(
                     kept,
                     target,
-                    state.get("validation_results") or [],
+                    rescored,
                     min_per_facet,
                     is_unidimensional,
+                    state.get("facet_mapping"),
                 )
-                dropped = dropped + extra_dropped
+                dropped = dropped + [remaining[pos] for pos in extra_dropped]
                 logger.warning(
                     "PFA_PRUNING_FALLBACK trimmed %d items by validation score (PFA loadings unavailable or budget hit)",
                     len(extra_dropped),
@@ -1263,6 +1295,7 @@ def pfa_pruning_node(state: GraphState) -> GraphState:
                     state.get("validation_results") or [],
                     min_per_facet,
                     is_unidimensional,
+                    state.get("facet_mapping"),
                 )
                 logger.warning(
                     "PFA_PRUNING_FALLBACK after exception: trimmed %d items by validation score",
@@ -1407,32 +1440,17 @@ def finalize_node(state: GraphState) -> GraphState:
                 }
             )
 
-        from backend.pricing import blended_cost, cache_savings as _cache_savings
-
         opus_tokens = state.get("opus_tokens_used", 0)
-        sonnet_tokens = state.get("sonnet_tokens_used", 0)
-        openai_tokens = state.get("openai_tokens_used", 0)
-        chatgpt_tokens = state.get("chatgpt_tokens_used", 0)
-
-        opus_cost = blended_cost(opus_tokens, "claude_opus")
-        sonnet_cost = blended_cost(sonnet_tokens, "claude_sonnet")
-        chatgpt_cost = blended_cost(chatgpt_tokens, "gpt_4o")
-        openai_cost = blended_cost(openai_tokens, "gpt_4o_mini")
-
-        gpt52_reasoning = state.get("gpt52_reasoning_tokens", 0)
-        gpt52_output = state.get("gpt52_output_tokens", 0)
-        gpt52_reasoning_cost = blended_cost(gpt52_reasoning, "gpt_52")
-        gpt52_output_cost = blended_cost(gpt52_output, "gpt_52")
-
-        # Check budget cap
-        total_gpt52_cost = gpt52_reasoning_cost + gpt52_output_cost
-        budget_exceeded = total_gpt52_cost > settings.ANALYTICS_BUDGET_CAP
-
-        total_cost = opus_cost + sonnet_cost + chatgpt_cost + openai_cost + gpt52_reasoning_cost + gpt52_output_cost
+        costs = state.get("cost_usd") or {}
+        opus_cost = costs.get("opus", 0.0)
+        sonnet_cost = costs.get("sonnet", 0.0)
+        chatgpt_cost = costs.get("chatgpt", 0.0)
+        openai_cost = costs.get("openai", 0.0)
+        total_cost = opus_cost + sonnet_cost + chatgpt_cost + openai_cost
 
         cache_read = state.get("cache_read_tokens", 0)
         cache_creation = state.get("cache_creation_tokens", 0)
-        cache_savings = _cache_savings(cache_read)
+        cache_savings = costs.get("saved", 0.0)
         if cache_read > 0 or cache_creation > 0:
             logger.info(
                 "CACHE_METRICS cache_read_tokens=%d cache_creation_tokens=%d estimated_savings=$%.4f",
@@ -1473,9 +1491,6 @@ def finalize_node(state: GraphState) -> GraphState:
             total_cost=round(total_cost, 2) if total_cost > 0 else None,
             smart_validation_used=smart_val_enabled,
             validation_model_used=validation_model,
-            gpt52_reasoning_cost=round(gpt52_reasoning_cost, 4) if gpt52_reasoning_cost > 0 else None,
-            gpt52_output_cost=round(gpt52_output_cost, 4) if gpt52_output_cost > 0 else None,
-            analytics_budget_exceeded=budget_exceeded if total_gpt52_cost > 0 else None,
             cache_read_tokens=cache_read if cache_read > 0 else None,
             cache_savings_usd=round(cache_savings, 4) if cache_savings > 0 else None,
             force_accepted_below_threshold=bool(state.get("force_accepted_below_threshold")),
@@ -1600,6 +1615,23 @@ def finalize_node(state: GraphState) -> GraphState:
                                 audit.warnings = list(audit.warnings or []) + [_msg]
             except Exception as e:  # noqa: BLE001 — guard must never break finalization
                 logger.warning("FINALIZE_DERIVATIVE_GUARD failed: %s", e)
+
+        from backend.agents.item_writer import _is_multi_facet, facet_quota_for
+        _floor = int(getattr(user_request, "min_items_per_facet", 3) or 3)
+        _mapping = state.get("facet_mapping")
+        _multi = _mapping is not None and _is_multi_facet(_mapping)
+        _counts = facet_quota_for(deduped_items, _mapping) if _multi else {}
+        _warned = " ".join(audit.warnings or [])
+        _short = [
+            f"facet '{n}' has {_counts.get(n, 0)} item(s) in the final set (floor {_floor})"
+            for n in ([f.facet_name for f in _mapping.facets] if _multi else [])
+            if _counts.get(n, 0) < _floor and f"facet '{n}' has" not in _warned
+        ]
+        if len(deduped_items) < user_request.item_count:
+            _short.append(f"final set has {len(deduped_items)} item(s) for {user_request.item_count} requested")
+        for _msg in _short:
+            logger.warning("FINALIZE_SHORT_SCALE: %s", _msg)
+        audit.warnings = list(audit.warnings or []) + _short
 
         if pfa_result_for_output is not None and (
             [ld.item_text for ld in pfa_result_for_output.loadings] != [it.item_text for it in deduped_items]
@@ -2317,16 +2349,6 @@ async def analytics_dispatch_node(state: GraphState) -> GraphState:
                     updated.cross_construct_analysis = cross_result["final_output"].cross_construct_analysis
             except Exception as e:
                 logger.error(f"Cross-construct analysis failed: {e}")
-
-        # Budget check
-        if gpt52_enabled:
-            gpt52_reasoning = state.get("gpt52_reasoning_tokens", 0)
-            gpt52_output = state.get("gpt52_output_tokens", 0)
-            gpt52_cost = (gpt52_reasoning + gpt52_output) / 1_000_000 * 14.0
-            if gpt52_cost > settings.ANALYTICS_BUDGET_CAP:
-                logger.warning(
-                    f"ANALYTICS_BUDGET_EXCEEDED cost=${gpt52_cost:.4f} cap=${settings.ANALYTICS_BUDGET_CAP:.2f}"
-                )
 
         return {"final_output": updated}
 

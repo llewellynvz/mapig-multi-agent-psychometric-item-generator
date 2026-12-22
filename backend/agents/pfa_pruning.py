@@ -21,6 +21,7 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 
+from backend.agents.item_writer import _facet_key, _is_multi_facet
 from backend.agents.pfa_estimator import run_pfa
 from backend.schemas import DraftItem, FacetMapperResponse, PFAResult
 from backend.settings import settings
@@ -31,9 +32,16 @@ logger = logging.getLogger("lmaig.pfa_pruning")
 def _facet_counts(items: List[DraftItem]) -> dict[str, int]:
     counts: dict[str, int] = {}
     for it in items:
-        key = it.facet_name or ""
+        key = _facet_key(it.facet_name)
         counts[key] = counts.get(key, 0) + 1
     return counts
+
+
+def _unmapped_positions(items: List[DraftItem], facet_mapping: Optional[FacetMapperResponse]) -> List[int]:
+    if not _is_multi_facet(facet_mapping):
+        return []
+    names = {_facet_key(f.facet_name) for f in facet_mapping.facets}
+    return [i for i, it in enumerate(items) if _facet_key(it.facet_name) not in names]
 
 
 def _uva_redundancy_scores(items: List[DraftItem]) -> dict[int, float]:
@@ -122,6 +130,14 @@ def prune_items(
 
     last_result: Optional[PFAResult] = None
 
+    unmapped = _unmapped_positions(current, facet_mapping)[: len(current) - target_count]
+    for pos in reversed(unmapped):
+        dropped_original_indices.append(original_index_of[pos])
+        del current[pos]
+        del original_index_of[pos]
+    if unmapped:
+        logger.warning("PFA_PRUNING_UNMAPPED dropped %d item(s) with no mapped facet before pruning", len(unmapped))
+
     for iteration in range(max_iters):
         if len(current) <= target_count:
             logger.info("PFA pruning hit target_count=%d at iteration=%d", target_count, iteration)
@@ -181,7 +197,7 @@ def prune_items(
         else:
             facet_counts = _facet_counts(current)
             for cand in candidates:
-                facet_key = cand.facet_name or ""
+                facet_key = _facet_key(cand.facet_name)
                 if facet_counts.get(facet_key, 0) > min_per_facet:
                     item_to_drop_idx = cand.item_index
                     break

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from functools import lru_cache
 from typing import Optional, Union
 
@@ -34,6 +35,8 @@ def get_openai_chat_model(model: Optional[str] = None) -> ChatOpenAI:
     Returns:
         ChatOpenAI instance configured for the specified model
     """
+    if settings.LOCAL_LLM_BASE_URL:
+        return _local_chat_model(settings.OPENAI_TEMPERATURE)
     if not settings.OPENAI_API_KEY:
         raise ValueError("OpenAI API key required for OpenAI models")
 
@@ -209,8 +212,23 @@ def _to_openrouter_slug(model: str) -> str:
     return f"anthropic/{model}"
 
 
+TEMPERATURE_MODEL_PREFIXES = ("claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5", "claude-opus-4-5", "claude-sonnet-4-5")
+
+
+def _local_chat_model(temperature: Optional[float] = 0.2) -> ChatOpenAI:
+    return ChatOpenAI(
+        model=settings.LOCAL_LLM_MODEL,
+        api_key="local",
+        base_url=settings.LOCAL_LLM_BASE_URL,
+        temperature=temperature,
+        max_retries=1,
+        timeout=settings.LOCAL_LLM_TIMEOUT,
+        reasoning_effort=settings.LOCAL_LLM_REASONING_EFFORT,
+    )
+
+
 @lru_cache(maxsize=2)
-def get_claude_chat_model(model: str = "claude-opus-4-6", temperature: float = 0.2):
+def get_claude_chat_model(model: str = "claude-opus-4-6", temperature: Optional[float] = 0.2):
     """Create (and cache) the Claude chat client.
 
     When CLAUDE_BASE_URL is set, Claude routes through an OpenAI-compatible
@@ -219,13 +237,19 @@ def get_claude_chat_model(model: str = "claude-opus-4-6", temperature: float = 0
 
     Args:
         model: Claude model name (e.g., "claude-opus-4-6", "claude-sonnet-4-5")
-        temperature: sampling temperature
+        temperature: sampling temperature, sent only to TEMPERATURE_MODEL_PREFIXES models
 
     Raises:
         ValueError: If CLAUDE_API_KEY is not configured
     """
+    if settings.LOCAL_LLM_BASE_URL:
+        return _local_chat_model(temperature)
     if not settings.CLAUDE_API_KEY:
         raise ValueError("CLAUDE_API_KEY required for Claude models")
+    if not model.replace(".", "-").startswith(TEMPERATURE_MODEL_PREFIXES):
+        if temperature is not None:
+            logging.getLogger(__name__).warning("MODEL_DEFAULT_SAMPLING model=%s ignores temperature=%s", model, temperature)
+        temperature = None
 
     if settings.CLAUDE_BASE_URL:
         # Route Claude through an OpenAI-compatible proxy (OpenRouter).
@@ -275,6 +299,8 @@ def get_gpt52_analytics_model() -> Union[ChatOpenAI, AzureChatOpenAI]:
     Raises:
         ValueError: If OPENAI_API_KEY not configured
     """
+    if settings.LOCAL_LLM_BASE_URL:
+        return _local_chat_model()
     if settings.AZURE_TEST_OVERRIDE:
         return _get_azure_test_analytics_model()
 
@@ -315,9 +341,9 @@ def get_chat_model_for_agent(
       validator, expert panel, synthetic respondent → settings.AUX_OPENAI_MODEL)
 
     ChatGPT critics toggle (when use_chatgpt_critics=True):
-    - All critic agents (validator, linguistic_reviewer, bias_reviewer, content_reviewer, critic)
-      use ChatGPT o1-5.2-flex for cost comparison
-    - Item writer ALWAYS uses Claude Sonnet (unaffected by toggle)
+    - linguistic_reviewer, bias_reviewer, content_reviewer and critic use
+      settings.CHATGPT_CRITIC_MODEL for cost comparison
+    - Item writer and validator ALWAYS use Claude (unaffected by toggle)
 
     Args:
         agent_name: Agent identifier (e.g., "validator", "item_writer", "bias_reviewer")
@@ -330,6 +356,8 @@ def get_chat_model_for_agent(
     Raises:
         ValueError: If required API key missing for selected provider
     """
+    if settings.LOCAL_LLM_BASE_URL:
+        return _local_chat_model()
     if settings.AZURE_TEST_OVERRIDE:
         azure_model = _azure_test_route(agent_name, model_provider, use_chatgpt_critics)
         if azure_model is not None:
@@ -381,6 +409,8 @@ def get_chat_model_for_agent(
 
 def get_chat_model() -> Union[ChatOpenAI, AzureChatOpenAI, ChatAnthropic]:
     """Return the configured chat model for the current APP_MODE."""
+    if settings.LOCAL_LLM_BASE_URL:
+        return _local_chat_model()
     if settings.APP_MODE == "openai":
         return get_openai_chat_model()
     if settings.APP_MODE == "azure":

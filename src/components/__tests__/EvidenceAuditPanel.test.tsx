@@ -132,7 +132,6 @@ describe('EvidenceAuditPanel - Cost Tracking Display (API-07)', () => {
 
     renderExpanded(auditWithAllCosts);
 
-    // All four provider lines should be present
     expect(screen.getByText(/Claude Opus.*Validation/i)).toBeDefined();
     expect(screen.getByText(/Claude Sonnet.*Other Agents/i)).toBeDefined();
     expect(screen.getByText(/OpenAI mini models:/i)).toBeDefined();

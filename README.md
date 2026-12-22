@@ -402,7 +402,7 @@ NEXT_PUBLIC_API_PROXY=1                 # browser -> /api/mapig/* (Next.js route
 MAPIG_BACKEND_URL=http://localhost:8000 # server-only; where the proxy forwards to
 ```
 
-The proxy (`src/app/api/mapig/[...path]/route.ts`) forwards only `/v1/*` and `/healthz`, adds `X-API-Key`, passes through `X-Thread-ID`, the query string, status and body, streams the SSE progress feed unbuffered, and cancels the backend request if the browser disconnects. `MAPIG_BACKEND_URL` defaults to `NEXT_PUBLIC_API_URL`, then `https://$VERCEL_URL` on Vercel, then `http://localhost:8000`.
+The proxy (`src/app/api/mapig/[...path]/route.ts`) forwards only the run, evaluation, status and performance summary calls and `/healthz`. It never forwards the setup window's `/v1/setup` calls, so change keys and models in `.env` or on a run without the proxy. It refuses requests from other websites, adds `X-API-Key`, passes through `X-Thread-ID`, the query string, status and body, streams the SSE progress feed unbuffered, and cancels the backend request if the browser disconnects. `MAPIG_BACKEND_URL` defaults to `NEXT_PUBLIC_API_URL`, then `https://$VERCEL_URL` on Vercel, then `http://localhost:8000`.
 
 ### 3. Run locally
 
@@ -628,7 +628,7 @@ MAPIG ships as a **single Vercel project** — Next.js at the repo root, FastAPI
 
 | Field | Default | Description |
 |---|---|---|
-| `item_count` | 5 | Number of items to generate for each facet (range 2–50). A multi-dimensional construct with 4 facets and `item_count` 3 gets 12 items. |
+| `item_count` | 5 | Number of items to generate for each facet (range 2–50). A multi-dimensional construct with 4 facets and `item_count` 3 gets 12 items. A run makes at most 50 items in total. Above that, every facet gets the same lower number, and never fewer than `min_items_per_facet`. |
 | `constraints` | `[]` | Additional rules. **Always combined with** the standard baseline (no double-barreled, no idioms, minimize reading level, positively keyed). |
 | `construct_exclusions` | none | What this construct is NOT — neighboring constructs. |
 | `cultural_group` | none | Triggers culturally-relevant evidence search + persona generation. |

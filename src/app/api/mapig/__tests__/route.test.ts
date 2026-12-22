@@ -38,7 +38,8 @@ describe('/api/mapig proxy route', () => {
       headers: {
         'content-type': 'application/json',
         'x-thread-id': 'thread-123',
-        origin: 'http://other.test',
+        host: 'app.test',
+        origin: 'http://app.test',
         'x-api-key': 'client-supplied',
         cookie: 'session=abc',
       },
@@ -52,7 +53,7 @@ describe('/api/mapig proxy route', () => {
     expect(init.method).toBe('POST');
     expect(headers.get('x-api-key')).toBe('secret-key');
     expect(headers.get('x-thread-id')).toBe('thread-123');
-    expect(headers.get('origin')).toBe('http://other.test');
+    expect(headers.get('origin')).toBeNull();
     expect(headers.get('content-type')).toBe('application/json');
     expect(headers.get('cookie')).toBeNull();
     expect(new TextDecoder().decode(init.body as ArrayBuffer)).toBe('{"construct_name":"Grit"}');
@@ -98,9 +99,22 @@ describe('/api/mapig proxy route', () => {
     [['openapi.json']],
     [['healthz', 'extra']],
     [['v1', '..', 'admin']],
+    [['v1', 'setup']],
+    [['v1', 'setup-status']],
+    [['v1', 'SETUP']],
+    [['v1', 'setup/']],
+    [['v1', '%73etup']],
+    [['v1/setup']],
   ])('rejects non-allowlisted path %j with 404', async (path) => {
-    const res = await GET(new Request(`http://app.test/api/mapig/${path.join('/')}`), ctx(path));
+    const res = await POST(new Request(`http://app.test/api/mapig/${path.join('/')}`, { method: 'POST' }), ctx(path));
     expect(res.status).toBe(404);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each(['https://evil.example', 'http://app.test:81', 'null'])('refuses a request from another site (%s)', async (origin) => {
+    const headers = { host: 'app.test', origin };
+    const res = await POST(new Request('http://app.test/api/mapig/v1/generate-items', { method: 'POST', headers }), ctx(['v1', 'generate-items']));
+    expect(res.status).toBe(403);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

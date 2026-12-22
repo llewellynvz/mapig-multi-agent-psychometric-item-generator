@@ -1,5 +1,7 @@
 """Unit tests for the schema-level fixes (is_unidimensional default, issue cap)."""
 
+import pytest
+
 from backend.schemas import ReviewComment, UserRequest
 
 
@@ -35,8 +37,16 @@ def test_severity_coerces_word():
 
 def test_severity_missing_defaults_to_3():
     """Regression: omitted severity defaults to 'needs revision'."""
-    c = ReviewComment(type="content", issue="xxx", severity=None)
-    assert c.severity == 3
+    assert ReviewComment(type="content", issue="xxx").severity == 3
+    assert ReviewComment(type="content", issue="xxx", severity=None).severity == 3
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("insignificant", 3), ("non-critical", 3), ("not severe", 3), ("not a critical issue", 3), ("not very severe", 3),
+    ("no major issue, minor wording", 2), ("critical, not minor", 5), ("High", 4),
+])
+def test_severity_reads_whole_words_and_negation(text, expected):
+    assert ReviewComment(type="content", issue="xxx", severity=text).severity == expected
 
 
 def test_severity_clamps_out_of_range():

@@ -2,8 +2,6 @@
  * Opt-in server-side proxy to the MAPIG FastAPI backend.
  *
  * Enabled from the browser side with NEXT_PUBLIC_API_PROXY=1 (see src/lib/api.ts).
- * The proxy injects the server-only MAPIG_API_KEY as X-API-Key so the key is never
- * shipped to the browser. Only /v1/* and /healthz are forwarded (not an open proxy).
  */
 
 export const runtime = "nodejs";
@@ -14,7 +12,7 @@ type RouteContext = { params: Promise<{ path?: string[] }> };
 
 // Request headers forwarded to the backend (everything else is dropped, including
 // any client-supplied X-API-Key).
-const FORWARDED_REQUEST_HEADERS = ["content-type", "accept", "origin", "x-thread-id"];
+const FORWARDED_REQUEST_HEADERS = ["content-type", "accept", "x-thread-id"];
 
 // Response headers passed back to the browser.
 const FORWARDED_RESPONSE_HEADERS = ["content-type", "cache-control", "retry-after", "x-thread-id"];
@@ -26,11 +24,11 @@ function backendBaseUrl(): string {
   return "http://localhost:8000";
 }
 
-function isAllowedPath(segments: string[]): boolean {
-  if (segments.length === 0) return false;
-  if (segments.some((s) => s === "" || s === "." || s === "..")) return false;
-  if (segments.length === 1 && segments[0] === "healthz") return true;
-  return segments[0] === "v1" && segments.length > 1;
+const ALLOWED_PATH = /^(healthz|v1\/(generate-items|generate-items-stream|run-evaluation|performance-summary|runs\/[^/]+\/status))$/;
+
+function isFromAnotherSite(request: Request): boolean {
+  const origin = request.headers.get("origin");
+  return origin !== null && origin.replace(/^https?:\/\//, "") !== request.headers.get("host");
 }
 
 function jsonError(status: number, detail: string): Response {
@@ -39,12 +37,15 @@ function jsonError(status: number, detail: string): Response {
 
 async function proxy(request: Request, context: RouteContext): Promise<Response> {
   const { path = [] } = await context.params;
-  if (!isAllowedPath(path)) {
-    return jsonError(404, "Not found");
-  }
-
   // Re-encode each (already decoded) segment so an encoded "/" cannot escape the allowlist.
   const upstreamPath = path.map(encodeURIComponent).join("/");
+  if (!ALLOWED_PATH.test(upstreamPath)) {
+    return jsonError(404, "Not found");
+  }
+  if (isFromAnotherSite(request)) {
+    return jsonError(403, "MAPIG only accepts requests from its own page.");
+  }
+
   const { search } = new URL(request.url);
   const upstreamUrl = `${backendBaseUrl()}/${upstreamPath}${search}`;
 

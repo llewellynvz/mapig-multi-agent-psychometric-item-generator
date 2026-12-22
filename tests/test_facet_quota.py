@@ -1,6 +1,21 @@
-from backend.agents import item_writer
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from backend import graph
+from backend.agents import item_writer, pfa_pruning, validator
 from backend.agents.llm_utils import TokenUsage
-from backend.schemas import DraftItem, FacetDefinition, FacetMapperResponse, ItemWriterResponse, UserRequest
+from backend.schemas import (
+    DimensionScore,
+    DraftItem,
+    FacetDefinition,
+    FacetMapperResponse,
+    ItemValidation,
+    ItemWriterResponse,
+    UserRequest,
+    ValidationResponse,
+)
 
 FACETS = ("Personal", "Work", "Client")
 
@@ -38,21 +53,6 @@ def _fake_writer(monkeypatch, replies):
     monkeypatch.setattr(item_writer, "invoke_structured_with_usage", fake)
     monkeypatch.setattr(item_writer.settings, "APP_MODE", "claude")
     return calls
-
-
-def test_reverse_labels_are_reset_unless_requested(monkeypatch):
-    first = [_item(f"{f}{i}", f) for f in FACETS for i in range(3)]
-    first[1].polarity = "-"
-    _fake_writer(monkeypatch, [first])
-    resp, _ = item_writer.write_items(_request(9), [], facet_mapping=_mapping())
-    assert {it.polarity for it in resp.items} == {"+"}
-
-    again = [_item(f"{f}{i}", f) for f in FACETS for i in range(3)]
-    again[1].polarity = "-"
-    _fake_writer(monkeypatch, [again])
-    keyed = _request(9).model_copy(update={"constraints": ["Include reverse-keyed items"]})
-    resp, _ = item_writer.write_items(keyed, [], facet_mapping=_mapping())
-    assert resp.items[1].polarity == "-"
 
 
 def test_balanced_quota_sums_to_item_count():
@@ -131,7 +131,6 @@ def test_writer_facet_names_become_mapping_names(monkeypatch):
 
 
 def test_quality_gate_restores_facet_floor():
-    from types import SimpleNamespace
     from backend.graph import _restore_facet_floor_at_gate
 
     items = [_item(f"{f}{i}", f) for f in FACETS for i in range(3)]
@@ -141,6 +140,84 @@ def test_quality_gate_restores_facet_floor():
     kept = _restore_facet_floor_at_gate(validations, passing, items, 3, _mapping())
     assert [v.item_index for v in kept] == list(range(9))
     assert _restore_facet_floor_at_gate(validations, passing, items, 3, _mapping(unidimensional=True)) == passing
+
+
+def test_items_restored_at_the_gate_are_reported_as_forced(monkeypatch):
+    items = [_item(f"{f}{i}", f) for f in FACETS for i in range(3)]
+    scores = [8.0, 4.5, 4.0] + [8.0] * 6
+    validations = [
+        ItemValidation(item_index=i, item_text=items[i].item_text, weighted_score=s, accept=s >= 7, attempt=3,
+                       dimension_scores=[DimensionScore(dimension="clarity", reasoning="", score=8)])
+        for i, s in enumerate(scores)
+    ]
+    monkeypatch.setattr(validator, "validate_items", lambda **kwargs: (ValidationResponse(validations=validations), TokenUsage()))
+    state = {"user_request": _request(9), "facet_mapping": _mapping(), "draft_items": items, "validation_attempt": 3}
+
+    out = graph.validation_node(state).update
+
+    assert len(out["draft_items"]) == 9
+    assert out["force_accepted_below_threshold"] is True and out["forced_scores"] == [4.5, 4.0]
+
+
+def test_validation_gives_up_after_150_seconds_up_to_a_half_hour_budget():
+    assert [graph._validation_bail_after(b) for b in (300, 900, 1800)] == [150, 150, 150]
+    assert graph._validation_bail_after(14_400) == 1200
+    assert graph._validation_bail_after(200) == 100
+
+
+def test_pruning_keeps_the_facets_at_the_requested_number(monkeypatch):
+    items = [_item(f"P{i}", "Personal") for i in range(6)] + [_item(f"W{i}", "Work") for i in range(6)]
+    mapping = _mapping((5, 5))
+    loadings = [SimpleNamespace(item_index=i, primary_loading=0.3 if it.facet_name == "Work" else 0.7,
+                                is_well_loaded=True, facet_name=it.facet_name) for i, it in enumerate(items)]
+    monkeypatch.setattr(pfa_pruning, "_uva_redundancy_scores", lambda items: {})
+    monkeypatch.setattr(pfa_pruning, "run_pfa", lambda pool, **kw: SimpleNamespace(
+        loadings=[SimpleNamespace(**{**vars(loadings[items.index(it)]), "item_index": i}) for i, it in enumerate(pool)],
+        fit_verdict=None, factor_recovery_rate=None, rmsr=None))
+    monkeypatch.setattr(graph.settings, "PFA_ENABLED", True)
+    monkeypatch.setattr(graph.settings, "DEDUP_ENABLED", False)
+
+    out = graph.pfa_pruning_node({"draft_items": items, "user_request": _request(10), "facet_mapping": mapping})
+
+    assert item_writer.facet_quota_for(out["draft_items"], mapping) == {"Personal": 5, "Work": 5}
+
+
+def test_fallback_trim_drops_a_low_item_before_an_unscored_one():
+    low = SimpleNamespace(weighted_score=4.5)
+    items = [SimpleNamespace(facet_name="Personal", validation_result=v) for v in (None, low, SimpleNamespace(weighted_score=8.0))]
+
+    assert graph._fallback_trim_to_target(items, 2, [])[1] == [1]
+
+
+def test_top_up_stops_when_too_little_time_is_left(monkeypatch):
+    first = [_item("P0", "Personal")]
+    calls = _fake_writer(monkeypatch, [first, []])
+
+    resp, _ = item_writer.write_items(_request(9), [], facet_mapping=_mapping(), deadline=time.time() + 59)
+
+    assert len(calls) == 1 and len(resp.items) == 1
+
+
+@pytest.mark.parametrize("constraints, feedback, kept", [
+    (["Include reverse-keyed items"], None, True),
+    ([], "Please add two negatively worded items.", True),
+    ([], "Make some items reverse-scored.", True),
+    (["Reverse-worded items: 2"], None, True),
+    (["No reverse-scored items"], None, False),
+    (["Do not use negatively worded items"], None, False),
+    (["Include reverse-keyed items"], "Avoid reverse-keyed items this time", False),
+    (["No jargon. Include reverse-keyed items"], None, True),
+    (["Positively keyed only"], "The tone is too negative.", False),
+    ([], None, False),
+])
+def test_reverse_labels_follow_what_the_user_asked_for(monkeypatch, constraints, feedback, kept):
+    reply = _item("P0", "Personal").model_copy(update={"polarity": "-"})
+    monkeypatch.setattr(graph, "write_items", lambda *args, **kwargs: (ItemWriterResponse(items=[reply]), TokenUsage()))
+    request = _request(9).model_copy(update={"constraints": constraints, "human_feedback": feedback})
+
+    out = graph.item_writer_node({"user_request": request, "facet_mapping": _mapping()})
+
+    assert out["draft_items"][0].polarity == ("-" if kept else "+")
 
 
 def test_exact_duplicate_is_dropped_and_its_facet_topped_up(monkeypatch):
@@ -195,9 +272,6 @@ def test_single_facet_top_up_targets_the_requested_count_not_the_overgenerated_o
 
 
 def test_pruning_drops_items_with_no_mapped_facet_first(monkeypatch):
-    from types import SimpleNamespace
-    from backend.agents import pfa_pruning
-
     empty = SimpleNamespace(loadings=[], fit_verdict=None, factor_recovery_rate=None, rmsr=None)
     monkeypatch.setattr(pfa_pruning, "run_pfa", lambda items, **kw: empty)
     monkeypatch.setattr(pfa_pruning, "_uva_redundancy_scores", lambda items: {})
@@ -210,7 +284,6 @@ def test_pruning_drops_items_with_no_mapped_facet_first(monkeypatch):
 
 
 def test_fallback_trim_drops_unlabelled_items_past_the_floor():
-    from types import SimpleNamespace
     from backend.graph import _fallback_trim_to_target
 
     items = [_item(f"N{i}", None) for i in range(3)] + [_item(f"{f}{i}", f) for f in FACETS for i in range(3)]
@@ -222,7 +295,6 @@ def test_fallback_trim_drops_unlabelled_items_past_the_floor():
 
 
 def test_fallback_trim_drops_a_garbled_facet_name_when_given_the_mapping():
-    from types import SimpleNamespace
     from backend.graph import _fallback_trim_to_target
 
     items = [_item("G0", "Personal}],")] + [_item(f"{f}{i}", f) for f in FACETS for i in range(3)]
@@ -234,10 +306,6 @@ def test_fallback_trim_drops_a_garbled_facet_name_when_given_the_mapping():
 
 
 def test_fallback_after_pruning_uses_each_item_own_validation_score(monkeypatch):
-    from types import SimpleNamespace
-    from backend import graph
-    from backend.agents import pfa_pruning
-
     items = [_item(f"{f}{i}", f) for f in FACETS for i in range(4)]
     monkeypatch.setattr(graph.settings, "PFA_ENABLED", True)
     monkeypatch.setattr(pfa_pruning, "prune_items", lambda items, **kw: (items[1:], [0], None))
@@ -251,9 +319,6 @@ def test_fallback_after_pruning_uses_each_item_own_validation_score(monkeypatch)
 
 
 def test_pruning_floor_matches_facet_names_ignoring_case_and_spaces(monkeypatch):
-    from types import SimpleNamespace
-    from backend.agents import pfa_pruning
-
     items = [_item("P0", " personal ")] + [_item(f"{f}{i}", f) for f in FACETS for i in range(3)]
     loadings = [SimpleNamespace(item_index=i, primary_loading=0.3 if i == 1 else 0.7, is_well_loaded=True, facet_name=it.facet_name)
                 for i, it in enumerate(items)]

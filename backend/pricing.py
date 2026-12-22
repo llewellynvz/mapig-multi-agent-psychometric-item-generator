@@ -14,7 +14,6 @@ from typing import Optional, Tuple
 
 from backend.agents.llm_utils import TokenUsage
 
-# (input, cache read, cache write, output)
 MODEL_PRICES_PER_MTOK: dict[str, Tuple[float, float, float, float]] = {
     "claude-opus-5-5": (4.0, 0.20, 5.0, 20.0),
     "claude-opus-4-6": (5.0, 0.50, 6.25, 25.0),

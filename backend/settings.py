@@ -79,10 +79,10 @@ class Settings(BaseSettings):
     LOCAL_LLM_TIMEOUT: int = 900
     LOCAL_LLM_REASONING_EFFORT: Optional[str] = None
     PIPELINE_TIME_BUDGET_SECS: int = 1800
-    OPENAI_TEMPERATURE: Optional[float] = 0.2  # None leaves the model's default, which models that accept only their default temperature need
+    OPENAI_TEMPERATURE: Optional[float] = 0.2
 
     # Web search (optional)
-    SEARCH_PROVIDER: str = "perplexity"  # local | perplexity | hybrid | openalex
+    SEARCH_PROVIDER: str = "perplexity"
     OPENALEX_API_KEY: Optional[str] = None
     PERPLEXITY_API_KEY: Optional[str] = None
     PERPLEXITY_BASE_URL: str = "https://api.perplexity.ai/v2"
@@ -161,12 +161,8 @@ class Settings(BaseSettings):
     DEDUP_ENABLED: bool = True
     DEDUP_THRESHOLD: float = 0.85  # Cosine similarity at/above which two items are duplicates
 
-    # Derivative guard: detect items that reproduce published instrument text
-    # verbatim/near-verbatim and regenerate them. Fix for the "verbatim/near-
-    # verbatim reproduction" finding (e.g. SWLS "conditions of my life are
-    # excellent" verbatim, UWES "My job inspires me" -> "My work inspires me").
     DERIVATIVE_GUARD_ENABLED: bool = True
-    DERIVATIVE_GUARD_THRESHOLD: float = 0.80  # Normalized lexical similarity at/above which an item is a near-copy
+    DERIVATIVE_GUARD_THRESHOLD: float = 0.80
     DERIVATIVE_GUARD_MAX_RETRIES: int = 2
     PUBLISHED_LIBRARY_KEY: Optional[str] = None
 
@@ -250,6 +246,11 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             return v.strip()
         return v
+
+    @field_validator("OPENAI_TEMPERATURE", mode="before")
+    @classmethod
+    def empty_means_the_model_default(cls, value):
+        return None if isinstance(value, str) and not value.strip() else value
 
     @model_validator(mode="after")
     def keep_local_mode_local(self):

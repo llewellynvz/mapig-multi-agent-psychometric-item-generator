@@ -40,6 +40,13 @@ def same_file(a: str | Path, b: str | Path) -> bool:
     return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
+def settings_problem(error: ValueError | OSError) -> str:
+    """The reason in words, without the values, which can hold a key."""
+    if not hasattr(error, "errors"):
+        return str(error)
+    return " ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}." for e in error.errors(include_input=False))
+
+
 def main() -> int:
     backend_host = os.environ.get("BACKEND_HOST", "127.0.0.1")
     backend_port = os.environ.get("BACKEND_PORT", "8000")
@@ -68,13 +75,12 @@ def main() -> int:
         return 1
     try:
         from backend.settings import settings
-    except Exception:
-        settings = None
-    local_mode = bool(settings and settings.LOCAL_LLM_BASE_URL)
+    except (ValueError, OSError) as error:
+        print(f"MAPIG's settings could not be loaded. {settings_problem(error)}", file=sys.stderr)
+        return 1
+    local_mode = bool(settings.LOCAL_LLM_BASE_URL)
     os.environ["MAPIG_SETUP_ENABLED"] = "1"
-    if settings is None:
-        mode = "unknown"
-    elif local_mode:
+    if local_mode:
         mode = "local models via Ollama"
     elif settings.APP_MODE == "mock":
         mode = "mock, set in your shell" if any(k.upper() == "APP_MODE" for k in os.environ) else "not set up yet"

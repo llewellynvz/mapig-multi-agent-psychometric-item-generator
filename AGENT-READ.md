@@ -26,10 +26,10 @@ Read `README.md`, sections "Getting started" and "Local mode", for detail. This 
 
 ## Get the code
 
-Clone the `local-option` branch. Other branches lack the setup window, local mode, model choice and cost report.
+Clone the `Psynalytics` branch.
 
 ```
-git clone -b local-option https://github.com/leondebeer/mapig-multi-agent-psychometric-item-generator.git
+git clone -b Psynalytics https://github.com/llewellynvz/mapig-multi-agent-psychometric-item-generator.git
 cd mapig-multi-agent-psychometric-item-generator
 ```
 
@@ -95,6 +95,7 @@ On macOS and Linux, write `venv/bin/python` instead of `venv/Scripts/python`. Al
 | Port 3000 or 8000 already in use | An earlier MAPIG is still running | Stop that process, then start again |
 | Local mode refuses to run | Ollama is closed or a model is missing | The **API & models** window names what is missing. Start Ollama or pull the model |
 | Window changes do not take effect | MAPIG was not restarted | Restart `run_dev.py` |
+| The log says `DERIVATIVE_GUARD checks nothing` | `PUBLISHED_LIBRARY_KEY` is missing, so new items are not compared with published ones | Ask the owner for the key. MAPIG runs without it |
 | `APP_MODE=azure` in `.env` | The window does not edit Azure setups | Edit `.env` by hand, with the owner |
 
 ## Stop MAPIG

@@ -1,9 +1,12 @@
 import http.client
 import logging
 import os
+import subprocess
+import sys
 import threading
 import time
 import urllib.request
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -458,18 +461,29 @@ def test_a_locked_env_is_retried_then_reported(env, monkeypatch):
     assert [p.name for p in env.parent.iterdir()] == [".env"]
 
 
-def test_a_read_only_env_is_reported_and_leaves_no_copy(env, monkeypatch):
+def test_a_read_only_env_is_replaced_on_linux_and_reported_on_windows(env, monkeypatch):
     monkeypatch.setattr(setup_api.time, "sleep", lambda s: None)
     env.write_text("A=1\n", encoding="utf-8")
     env.chmod(0o444)
     try:
         response = _save(_paid())
-        names = [p.name for p in env.parent.iterdir()]
+        names, mode, text = [p.name for p in env.parent.iterdir()], env.stat().st_mode & 0o777, env.read_text(encoding="utf-8")
     finally:
         env.chmod(0o644)
     if os.name == "nt":
         assert response.status_code == 409 and "read-only" in response.json()["detail"]
+    else:
+        assert response.status_code == 200 and mode == 0o444 and f"CLAUDE_API_KEY={CLAUDE_KEY}" in text
     assert names == [".env"]
+
+
+def test_run_dev_stops_and_names_a_setting_that_cannot_load():
+    code = "import shutil, sys; shutil.which = lambda name: sys.executable; import run_dev; sys.exit(run_dev.main())"
+    out = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).parents[1], stdin=subprocess.DEVNULL,
+                         env={**os.environ, "PIPELINE_TIME_BUDGET_SECS": "fake0009"}, capture_output=True, text=True, timeout=60)
+
+    assert out.returncode == 1 and "PIPELINE_TIME_BUDGET_SECS: Input should be a valid integer" in out.stderr
+    assert "fake0009" not in out.stdout + out.stderr and "Traceback" not in out.stderr
 
 
 def test_two_saves_at_once_keep_both_changes(env, monkeypatch):

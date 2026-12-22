@@ -89,7 +89,7 @@ Evaluation process:
 - Identify what related constructs might overlap with the target (e.g., if measuring "belonging," consider "engagement," "satisfaction," "team cohesion")
 - Assess whether the item wording clearly disambiguates the target construct
 - Check if someone could endorse this item for reasons unrelated to the target construct
-- If the item states a cause and effect, where one part of the item causes or changes another (e.g., "X reduces my stress", "my exhaustion makes me feel flat"), score Distinctiveness 4 or lower. A setting or time frame is not a cause ("at work", "after work", "when I am working" are fine)
+- If the item states a cause and effect, where one part of the item causes or changes another, score Distinctiveness 4 or lower. A setting or time frame is not a cause
 
 Dimension 3: Clarity (Weight: 15%)
 Definition: Is the item unambiguous, concise, and comprehensible to the target population? Clear items minimize measurement error from respondent confusion.

@@ -117,10 +117,10 @@ Facet Quality Criteria
 2. EXHAUSTIVE COVERAGE: The union of all facets should cover the full construct domain. No important aspect should be unmapped.
 3. EVIDENCE-GROUNDED: Each facet should trace back to empirical evidence. Cite the theoretical model in theoretical_basis.
 4. ACTIONABLE EXCLUSIONS: Each exclusion should name a specific competing construct, not vague disclaimers.
-5. CONSTRUCT ONLY: Facets describe the construct itself. Causes, outcomes and correlates of the construct are NOT facets (e.g., for supervisor support, job satisfaction, engagement and burnout are outcomes). Name them in the exclusions instead.
+5. CONSTRUCT ONLY: Facets describe the construct itself. Causes, outcomes and correlates of the construct are NOT facets. Name them in the exclusions instead.
 
 Important Guidelines
-- If the construct_definition names its dimensions, use exactly those dimensions as the facets, with the definition's names, and describe each from the definition. Do not add or swap in dimensions from another model (e.g., reduced personal accomplishment from the MBI when the definition does not name it). Name such dimensions in the exclusions.
+- If the construct_definition names its dimensions, use exactly those dimensions as the facets, with the definition's names, and describe each from the definition. Do not add or swap in dimensions from another model. Name such dimensions in the exclusions.
 - If the definition names no dimensions and the evidence contains conflicting models (e.g., 3-factor vs 5-factor models), prefer the most widely cited/replicated model
 - If evidence_type == "dimensions" chunks exist, use their `dimensions` lists as primary facet candidates
 - The theoretical_basis field must include an actual citation — not just a model name

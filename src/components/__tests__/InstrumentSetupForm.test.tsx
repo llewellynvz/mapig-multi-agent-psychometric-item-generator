@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, renderHook, screen, waitFor } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
+import { useSessionPersistence } from '@/hooks/useSessionPersistence';
 import { InstrumentSetupForm } from '../InstrumentSetupForm';
 
 // Mock localStorage
@@ -116,6 +117,40 @@ describe('InstrumentSetupForm - Basic Form Functionality', () => {
         expect(parsedData.model_provider).toBe('claude');
       }
     });
+  });
+
+  it('ignores an item count saved as a total and keeps the other saved fields', () => {
+    mockLocalStorage['mapig-instrument-setup'] = JSON.stringify({ construct_name: 'Saved construct', item_count: 20 });
+    render(<InstrumentSetupForm onSubmit={vi.fn()} />);
+
+    expect((screen.getByLabelText(/Items per facet/i) as HTMLInputElement).value).toBe('5');
+    expect((screen.getByLabelText(/Construct name/i) as HTMLInputElement).value).toBe('Saved construct');
+  });
+
+  it('loads back an item count saved per facet', async () => {
+    mockLocalStorage['mapig-instrument-setup'] = JSON.stringify({
+      construct_name: 'Saved construct', construct_definition: 'Definition here for testing', target_population: 'Adults',
+    });
+    const user = userEvent.setup();
+    const first = render(<InstrumentSetupForm onSubmit={vi.fn()} />);
+    await user.clear(screen.getByLabelText(/Items per facet/i));
+    await user.type(screen.getByLabelText(/Items per facet/i), '8');
+    await user.click(screen.getByRole('button', { name: /Generate items/i }));
+    await waitFor(() => expect(global.localStorage.setItem).toHaveBeenCalled());
+    first.unmount();
+
+    render(<InstrumentSetupForm onSubmit={vi.fn()} />);
+
+    expect((screen.getByLabelText(/Items per facet/i) as HTMLInputElement).value).toBe('8');
+  });
+
+  it.each([[undefined, 5], [8, 8]])('restores a session whose items per facet are %s as %s', (itemsPerFacet, expected) => {
+    mockLocalStorage['mapig-ui-session-v2'] = JSON.stringify({ submittedSetup: { construct_name: 'Saved', item_count: 20 }, itemsPerFacet });
+
+    const { result } = renderHook(() => useSessionPersistence());
+
+    expect(result.current.submittedSetup).toEqual({ construct_name: 'Saved', item_count: expected });
+    expect(JSON.parse(mockLocalStorage['mapig-ui-session-v2']).itemsPerFacet).toBe(expected);
   });
 
   it('GPT-5.2 toggle renders with default "Standard" label', () => {

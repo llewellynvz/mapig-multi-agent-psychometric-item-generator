@@ -45,20 +45,10 @@ def _search(query: str) -> List[dict]:
     return works
 
 
-def surf_openalex(request: UserRequest) -> RetrievalResponse:
-    """Retrieve evidence from OpenAlex abstracts, condensed by the configured chat model."""
-    works: Dict[str, dict] = {}
-    try:
-        for query in (request.construct_name, f"{request.construct_name} definition dimensions theory"):
-            for w in _search(query):
-                works.setdefault(w["url"], w)
-    except (httpx.HTTPError, RuntimeError) as e:
-        log.warning("OPENALEX_SEARCH failed: %s", type(e).__name__ if isinstance(e, httpx.HTTPError) else e)
-    results = list(works.values())
-    log.info("OPENALEX_SEARCH works=%d", len(results))
-    if not results:
-        return RetrievalResponse(evidence=[])
-
+def _condense(request: UserRequest, results: List[dict]) -> List[EvidenceChunk]:
+    """Evidence the chat model picks from the abstracts. Empty in mock mode and when the call fails."""
+    if settings.APP_MODE == "mock":
+        return []
     boundary = f"Boundary exclusions: {request.construct_exclusions}.\n" if request.construct_exclusions else ""
     exclude = " Avoid or exclude: " + ", ".join(request.exclude_sources) + "." if request.exclude_sources else ""
     sources = "\n\n".join(
@@ -68,17 +58,31 @@ def surf_openalex(request: UserRequest) -> RetrievalResponse:
         _synthesize_theoretical_query(request, boundary, exclude)
         + "\n\nUse ONLY the sources below. Set url_or_docref to the source's URL.\n\nSOURCES:\n" + sources
     )
-    model, messages = get_chat_model(), [("system", load_prompt("web_surfer.md")), ("human", query)]
     try:
-        reply = model.invoke(messages)
+        reply = get_chat_model().invoke([("system", load_prompt("web_surfer.md")), ("human", query)])
     except Exception as e:
         log.warning("OPENALEX_CONDENSE failed: %s", type(e).__name__)
-        parsed = []
-    else:
-        parsed = _process_perplexity_response(
-            {"choices": [{"message": {"content": reply.content}}], "search_results": results}
-        )
+        return []
+    return _process_perplexity_response(
+        {"choices": [{"message": {"content": reply.content}}], "search_results": results}
+    )
 
+
+def surf_openalex(request: UserRequest) -> RetrievalResponse:
+    """Retrieve evidence from OpenAlex abstracts, condensed by the configured chat model."""
+    works: Dict[str, dict] = {}
+    try:
+        for query in (request.construct_name, f"{request.construct_name} definition dimensions theory"):
+            for w in _search(query):
+                works.setdefault(w["url"], w)
+    except (httpx.HTTPError, RuntimeError, ValueError) as e:
+        log.warning("OPENALEX_SEARCH failed: %s", type(e).__name__ if isinstance(e, httpx.HTTPError) else e)
+    results = list(works.values())
+    log.info("OPENALEX_SEARCH works=%d", len(results))
+    if not results:
+        return RetrievalResponse(evidence=[])
+
+    parsed = _condense(request, results)
     evidence: List[EvidenceChunk] = []
     seen_ids = set()
     for e in parsed:

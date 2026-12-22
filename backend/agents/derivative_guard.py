@@ -1,14 +1,9 @@
 """Derivative guard: enforce item originality against published instruments.
 
 The item-writer prompt already asks for originality, but the underlying LLM still
-reproduces well-known scale items verbatim or near-verbatim (e.g. SWLS "The
-conditions of my life are excellent" verbatim; UWES "My job inspires me" ->
-"My work inspires me"). This module detects such reproductions deterministically
-by diffing each generated item against a library of published item texts, using
-normalized lexical similarity (difflib SequenceMatcher), so the pipeline can
-regenerate flagged items before they ship.
-
-This is the fix for the "verbatim / near-verbatim reproduction" finding.
+reproduces well-known scale items verbatim or near-verbatim. This module detects
+such reproductions by diffing each generated item against a library of published
+item texts, so the pipeline can regenerate flagged items before they ship.
 """
 
 from __future__ import annotations
@@ -17,11 +12,11 @@ import difflib
 import json
 import logging
 import pathlib
-import re
 from typing import List, Optional, Tuple
 
 from cryptography.fernet import Fernet, InvalidToken
 
+from backend.agents.item_writer import duplicate_key
 from backend.schemas import DraftItem
 from backend.settings import settings
 
@@ -31,15 +26,6 @@ DEFAULT_LIBRARY_PATH = (
     pathlib.Path(__file__).resolve().parent.parent.parent
     / "data" / "published_item_library.json"
 )
-DEFAULT_THRESHOLD = 0.80
-
-
-def normalize_text(text: str) -> str:
-    """Lowercase + strip non-alphanumeric (except apostrophe), collapse spaces."""
-    text = (text or "").lower()
-    text = re.sub(r"[^a-z0-9\s']", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text
 
 
 def encrypted_path(path: pathlib.Path) -> pathlib.Path:
@@ -73,22 +59,22 @@ def load_published_library(path=None) -> List[Tuple[str, str]]:
             if isinstance(items, list):
                 for text in items:
                     if isinstance(text, str) and text.strip():
-                        flat.append((normalize_text(text), instrument))
+                        flat.append((duplicate_key(text), instrument))
     elif isinstance(data, list):
         for entry in data:
             if isinstance(entry, str):
-                flat.append((normalize_text(entry), "published"))
+                flat.append((duplicate_key(entry), "published"))
             elif isinstance(entry, dict):
                 text = entry.get("text", "")
                 if text.strip():
-                    flat.append((normalize_text(text), entry.get("instrument", "published")))
+                    flat.append((duplicate_key(text), entry.get("instrument", "published")))
     return flat
 
 
 def find_derivative_items(
     items: List[DraftItem],
     library: List[Tuple[str, str]],
-    threshold: float = DEFAULT_THRESHOLD,
+    threshold: float,
 ) -> List[Tuple[int, str, str, float]]:
     """Return [(index, matched_published_text, instrument, ratio), ...].
 
@@ -97,7 +83,7 @@ def find_derivative_items(
     """
     flagged: List[Tuple[int, str, str, float]] = []
     for i, item in enumerate(items):
-        text = normalize_text(item.item_text)
+        text = duplicate_key(item.item_text)
         if not text:
             continue
         best: Optional[Tuple[float, str, str]] = None

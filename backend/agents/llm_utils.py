@@ -22,7 +22,6 @@ class TokenUsage(BaseModel):
     """Token usage information from LLM response."""
     input_tokens: int = 0
     output_tokens: int = 0
-    reasoning_tokens: int = 0
     total_tokens: int = 0
     model_name: str = ""
     cache_creation_input_tokens: int = 0
@@ -40,7 +39,6 @@ def add_usage(a: TokenUsage, b: TokenUsage) -> TokenUsage:
         update={
             "input_tokens": a.input_tokens + b.input_tokens,
             "output_tokens": a.output_tokens + b.output_tokens,
-            "reasoning_tokens": a.reasoning_tokens + b.reasoning_tokens,
             "total_tokens": a.total_tokens + b.total_tokens,
             "cache_creation_input_tokens": a.cache_creation_input_tokens + b.cache_creation_input_tokens,
             "cache_read_input_tokens": a.cache_read_input_tokens + b.cache_read_input_tokens,
@@ -123,7 +121,7 @@ def truncate_review_comment_fields(data: dict) -> dict:
     for comment in data.get("comments", []) or []:
         if isinstance(comment, dict):
             if isinstance(comment.get("issue"), str):
-                comment["issue"] = comment["issue"][:500]  # match ReviewComment.issue max_length (was 210 pre-fix)
+                comment["issue"] = comment["issue"][:500]
             if isinstance(comment.get("suggested_edit"), str):
                 comment["suggested_edit"] = comment["suggested_edit"][:300]
     return data

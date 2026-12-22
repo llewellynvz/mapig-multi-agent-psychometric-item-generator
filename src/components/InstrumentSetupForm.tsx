@@ -26,13 +26,14 @@ import {
 
 const STORAGE_KEY = "mapig-instrument-setup";
 
-function loadFromStorage(): Partial<InstrumentSetupFormValues> | null {
+type SavedSetup = Partial<InstrumentSetupFormValues> & { items_per_facet?: number };
+
+function loadFromStorage(): SavedSetup | null {
   if (typeof window === "undefined") return null;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<InstrumentSetupFormValues>;
-    return parsed;
+    return JSON.parse(raw) as SavedSetup;
   } catch {
     return null;
   }
@@ -41,7 +42,7 @@ function loadFromStorage(): Partial<InstrumentSetupFormValues> | null {
 function saveToStorage(values: InstrumentSetupFormValues) {
   if (typeof window === "undefined") return;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(values));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...values, items_per_facet: values.item_count }));
   } catch {
     // ignore
   }
@@ -173,7 +174,7 @@ export const InstrumentSetupForm = React.forwardRef<InstrumentSetupFormRef, Inst
   React.useEffect(() => {
     const saved = loadFromStorage();
     if (!saved) return;
-    const savedItemCount = Number(saved.item_count ?? defaultInstrumentSetup.item_count);
+    const savedItemCount = Number(saved.items_per_facet ?? defaultInstrumentSetup.item_count);
 
     form.reset({
       ...defaultInstrumentSetup,

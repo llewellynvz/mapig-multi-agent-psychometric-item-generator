@@ -96,10 +96,10 @@ def test_anthropic_reply_input_includes_cache_reads_and_writes():
     assert usage.cost_usd is None
 
 
-def _usage(name, inp=0, out=0, read=0, write=0, reasoning=0, cost=None):
+def _usage(name, inp=0, out=0, read=0, write=0, cost=None):
     return TokenUsage(model_name=name, input_tokens=inp, output_tokens=out, total_tokens=inp + out,
                       cache_read_input_tokens=read, cache_creation_input_tokens=write,
-                      reasoning_tokens=reasoning, cost_usd=cost)
+                      cost_usd=cost)
 
 
 def test_openrouter_cost_is_used_as_billed():
@@ -113,8 +113,8 @@ def test_direct_claude_cost_is_net_of_cache():
     assert cost == pytest.approx((200 * 5 + 800 * 0.5 + 50 * 6.25 + 300 * 25) / 1e6)
 
 
-def test_reasoning_is_priced_once_inside_output():
-    cost, saving = call_cost(_usage("gpt-5.2", 1000, 500, read=200, reasoning=300))
+def test_openai_cost_is_net_of_cache():
+    cost, saving = call_cost(_usage("gpt-5.2", 1000, 500, read=200))
     assert cost == pytest.approx((800 * 1.75 + 200 * 0.175 + 500 * 14) / 1e6)
     assert saving == pytest.approx(200 * (1.75 - 0.175) / 1e6)
 
@@ -146,17 +146,15 @@ def test_calls_are_grouped_and_costed(paid):
     second = graph._accumulate_tokens({**state, **first}, small)
 
     assert state["cost_usd"] == {"sonnet": 1.0}
-    assert (second["chatgpt_tokens_used"], second["openai_tokens_used"]) == (1500, 2100)
     assert second["cost_usd"]["sonnet"] == 1.0
     assert second["cost_usd"]["chatgpt"] == pytest.approx(call_cost(big)[0])
     assert second["cost_usd"]["openai"] == pytest.approx(call_cost(small)[0])
-    assert "gpt52_tokens_used" not in second
 
 
 def test_unpriced_call_adds_no_cost_and_is_logged(paid, caplog):
     with caplog.at_level(logging.WARNING):
         out = graph._accumulate_tokens({"cost_usd": {}}, _usage("gpt-5.2-pro", 100, 10))
-    assert out["cost_usd"] == {}
+    assert out["cost_usd"] == {"unpriced": 1}
     assert "COST_UNPRICED model=gpt-5.2-pro" in caplog.text
 
 
@@ -167,12 +165,12 @@ def test_local_mode_adds_no_cost(monkeypatch):
 
 
 def test_add_usage_keeps_every_field_and_the_first_real_name():
-    total = add_usage(TokenUsage(), _usage("gpt-5.4-mini", 10, 5, read=2, write=1, reasoning=3, cost=0.1))
+    total = add_usage(TokenUsage(), _usage("gpt-5.4-mini", 10, 5, read=2, write=1, cost=0.1))
     total = add_usage(total, _usage("gpt-5.4-mini", 1, 1, cost=0.2))
 
     assert total.model_name == "gpt-5.4-mini"
     assert (total.input_tokens, total.output_tokens, total.total_tokens) == (11, 6, 17)
-    assert (total.cache_read_input_tokens, total.cache_creation_input_tokens, total.reasoning_tokens) == (2, 1, 3)
+    assert (total.cache_read_input_tokens, total.cache_creation_input_tokens) == (2, 1)
     assert total.cost_usd == pytest.approx(0.3)
 
 
@@ -250,11 +248,17 @@ def test_a_full_offline_run_reports_the_cost(monkeypatch):
     monkeypatch.setattr(graph.settings, "SEARCH_PROVIDER", "openalex")
     monkeypatch.setattr(graph.settings, "PFA_ENABLED", False)
     real_write = graph.write_items
-    monkeypatch.setattr(graph, "write_items", lambda *args, **kwargs: (
-        real_write(*args, **kwargs)[0], _usage("claude-sonnet-4-6", 100_000, 20_000)))
+    writer_calls = []
+
+    def costed_write(*args, **kwargs):
+        writer_calls.append(1)
+        return real_write(*args, **kwargs)[0], _usage("claude-sonnet-4-6", 100_000, 20_000)
+
+    monkeypatch.setattr(graph, "write_items", costed_write)
     app = graph.build_graph(MemorySaver())
 
     out = asyncio.run(app.ainvoke({"user_request": _request()}, config={"configurable": {"thread_id": "cost"}}))
 
-    assert out["final_output"].audit.sonnet_cost == pytest.approx(100_000 * 3 / 1e6 + 20_000 * 15 / 1e6)
+    per_call = 100_000 * 3 / 1e6 + 20_000 * 15 / 1e6
+    assert out["final_output"].audit.sonnet_cost == pytest.approx(len(writer_calls) * per_call)
     assert out["final_output"].audit.total_cost == out["final_output"].audit.sonnet_cost

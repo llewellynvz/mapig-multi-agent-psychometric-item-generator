@@ -3,6 +3,7 @@ import json
 import types
 import urllib.error
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -98,6 +99,23 @@ def test_openalex_rejects_an_empty_quote(local_mode, monkeypatch):
                         lambda: type("M", (), {"invoke": lambda self, m: type("R", (), {"content": reply})()})())
     evidence = openalex_search.surf_openalex(_request()).evidence
     assert [e.quote for e in evidence] == ["Abstract 0."]
+
+
+def test_openalex_treats_a_web_page_reply_as_a_failed_search(local_mode, monkeypatch, caplog):
+    page = httpx.Response(200, text="<html>Sign in to the network</html>")
+    monkeypatch.setattr(openalex_search.httpx.Client, "get", lambda self, url, **kwargs: page)
+
+    assert openalex_search.surf_openalex(_request()).evidence == []
+    assert "OPENALEX_SEARCH failed" in caplog.text
+
+
+def test_openalex_calls_no_model_in_mock_mode(monkeypatch):
+    works = [{"url": "https://doi.org/10.1/a", "title": "A", "year": 2020, "snippet": "An abstract about the construct."}]
+    monkeypatch.setattr(openalex_search.settings, "APP_MODE", "mock")
+    monkeypatch.setattr(openalex_search, "_search", lambda query: works)
+    monkeypatch.setattr(openalex_search, "get_chat_model", lambda: pytest.fail("a model was called"))
+
+    assert [e.url_or_docref for e in openalex_search.surf_openalex(_request()).evidence] == ["https://doi.org/10.1/a"]
 
 
 def test_openalex_keeps_the_abstracts_when_the_model_call_fails(local_mode, monkeypatch):

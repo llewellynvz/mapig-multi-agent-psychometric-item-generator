@@ -77,9 +77,6 @@ def map_facets(
         model_provider=request.model_provider,
     )
 
-    for facet in resp.facets:
-        facet.target_item_count = request.item_count
-
     logger.info(
         "FACET_MAPPER done construct=%s facets=%d unidimensional=%s names=%s basis=%s",
         request.construct_name,

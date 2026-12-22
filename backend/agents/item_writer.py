@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import logging
+import re
+import time
 import unicodedata
 import uuid
 from typing import Dict, List, Tuple
 
+from backend.agents.facet_utils import facet_key, is_multi_facet
 from backend.agents.llm_utils import add_usage, invoke_structured_with_usage, TokenUsage
 from backend.agents.prompt_loader import load_prompt
 from backend.schemas import DraftItem, EvidenceChunk, FacetMapperResponse, ItemWriterResponse, UserRequest
@@ -12,24 +15,19 @@ from backend.settings import settings
 
 logger = logging.getLogger("lmaig.item_writer")
 TOP_UP_ROUNDS = 2
-
-
-def _facet_key(name: str | None) -> str:
-    return " ".join((name or "").split()).casefold()
-
-
-def _is_multi_facet(facet_mapping: FacetMapperResponse | None) -> bool:
-    return bool(facet_mapping and not facet_mapping.is_unidimensional and len(facet_mapping.facets) > 1)
+MIN_SECONDS_FOR_A_CALL = 60
+REVERSE_KEYING = re.compile(r"\brevers|\bnegative(?:ly)?[\s-]+(?:word|key|scor|cod|phras)")
+REFUSAL = re.compile(r"\b(?:no|not|don.?t|never|avoid|without|exclude|remove|fewer|less)\b")
 
 
 def facet_quota_for(items: List[DraftItem], facet_mapping: FacetMapperResponse | None) -> Dict[str, int]:
     """Count items per mapped facet, keyed by the mapping's own facet names."""
-    if not _is_multi_facet(facet_mapping):
+    if not is_multi_facet(facet_mapping):
         return {}
-    names = {_facet_key(f.facet_name): f.facet_name for f in facet_mapping.facets}
+    names = {facet_key(f.facet_name): f.facet_name for f in facet_mapping.facets}
     quota: Dict[str, int] = {}
     for item in items:
-        name = names.get(_facet_key(item.facet_name))
+        name = names.get(facet_key(item.facet_name))
         if name:
             quota[name] = quota.get(name, 0) + 1
     return quota
@@ -48,7 +46,7 @@ def balanced_quota(facet_mapping: FacetMapperResponse, item_count: int, floor: i
 
 def regeneration_quota(replaced: List[DraftItem], facet_mapping: FacetMapperResponse | None) -> Dict[str, int] | None:
     """Facets of the replaced items, with any unmatched ones spread over the smallest facets."""
-    if not _is_multi_facet(facet_mapping):
+    if not is_multi_facet(facet_mapping):
         return None
     quota = {f.facet_name: 0 for f in facet_mapping.facets}
     quota.update(facet_quota_for(replaced, facet_mapping))
@@ -58,9 +56,9 @@ def regeneration_quota(replaced: List[DraftItem], facet_mapping: FacetMapperResp
 
 
 def _canonical_facet_names(items: List[DraftItem], facet_mapping: FacetMapperResponse) -> None:
-    names = {_facet_key(f.facet_name): f.facet_name for f in facet_mapping.facets}
+    names = {facet_key(f.facet_name): f.facet_name for f in facet_mapping.facets}
     for item in items:
-        name = names.get(_facet_key(item.facet_name))
+        name = names.get(facet_key(item.facet_name))
         if name:
             item.facet_name = name
 
@@ -79,7 +77,7 @@ def assign_by_facet(old_items: List[DraftItem], new_items: List[DraftItem]) -> L
     unused = list(new_items)
     out: List[DraftItem | None] = [None] * len(old_items)
     for i, old in enumerate(old_items):
-        match = next((n for n in unused if _facet_key(n.facet_name) == _facet_key(old.facet_name)), None)
+        match = next((n for n in unused if facet_key(n.facet_name) == facet_key(old.facet_name)), None)
         if match is not None:
             unused.remove(match)
             out[i] = match
@@ -111,7 +109,7 @@ def merge_replacements(items: List[DraftItem], indices: List[int], new_items: Li
 
 
 def duplicate_key(text: str) -> str:
-    folded = unicodedata.normalize("NFKC", text or "").casefold()
+    folded = unicodedata.normalize("NFKC", (text or "").replace("\u2019", "'")).casefold()
     kept = (c if c.isspace() or c == "'" or unicodedata.category(c)[0] in "LMN" else " " for c in folded)
     return " ".join("".join(kept).split())
 
@@ -128,8 +126,17 @@ def _unique_items(items: List[DraftItem]) -> List[DraftItem]:
     return unique
 
 
-def _keep_positive_keying(items: List[DraftItem], request: UserRequest) -> None:
-    if any("reverse" in c.casefold() for c in request.constraints):
+def _wants_reverse_keying(request: UserRequest) -> bool:
+    """The last clause in the user's constraints and feedback that mentions reverse keying decides."""
+    wanted = False
+    for clause in re.split(r"[.;:,\n]", "\n".join([*request.constraints, request.human_feedback or ""]).casefold()):
+        if REVERSE_KEYING.search(clause):
+            wanted = not REFUSAL.search(clause)
+    return wanted
+
+
+def keep_positive_keying(items: List[DraftItem], request: UserRequest) -> None:
+    if _wants_reverse_keying(request):
         return
     reset = [i for i, it in enumerate(items) if it.polarity == "-"]
     for i in reset:
@@ -145,6 +152,7 @@ def write_items(
     overgenerate: bool = False,
     quota: Dict[str, int] | None = None,
     top_up: bool = True,
+    deadline: float | None = None,
 ) -> Tuple[ItemWriterResponse, TokenUsage]:
     """Generate initial draft items, optionally guided by facet mapping.
 
@@ -183,9 +191,9 @@ def write_items(
                 )
                 item_count = inflated
     full_mapping = facet_mapping
-    if quota is None and _is_multi_facet(facet_mapping):
+    if quota is None and is_multi_facet(facet_mapping):
         quota = balanced_quota(facet_mapping, item_count, floor=request.min_items_per_facet)
-    quota = {name: n for name, n in (quota or {}).items() if n > 0} if _is_multi_facet(facet_mapping) else {}
+    quota = {name: n for name, n in (quota or {}).items() if n > 0} if is_multi_facet(facet_mapping) else {}
     if quota:
         item_count = sum(quota.values())
         request = request.model_copy(update={"item_count": item_count})
@@ -265,7 +273,6 @@ def write_items(
     )
     if resp is not None:
         resp.items = _unique_items(resp.items)
-        _keep_positive_keying(resp.items, request)
     if quota and resp is not None:
         _canonical_facet_names(resp.items, full_mapping)
     if not (top_up and resp is not None and (quota or not request.previous_items)):
@@ -278,7 +285,7 @@ def write_items(
             missing = sum(short.values())
         else:
             got, short, missing = len(resp.items), None, requested - len(resp.items)
-        if missing <= 0:
+        if missing <= 0 or (deadline and deadline - time.time() < MIN_SECONDS_FOR_A_CALL):
             break
         logger.warning("ITEM_WRITER_FACET_SHORT quota=%s got=%s topping_up=%s", quota or requested, got, short or missing)
         existing = [it.item_text for it in resp.items if not short or it.facet_name in short]

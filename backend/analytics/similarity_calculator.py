@@ -11,8 +11,8 @@ import logging
 from typing import Optional
 
 import numpy as np
-from openai import OpenAI
 
+from backend.agents.correlation_estimator import embed_items_sync
 from backend.settings import settings
 
 log = logging.getLogger("lmaig.similarity_calculator")
@@ -55,23 +55,7 @@ class PlagiarismDetector:
             len(generated_items), len(published_items),
         )
 
-        if settings.LOCAL_LLM_BASE_URL:
-            from backend.agents.correlation_estimator import _embedding_target
-            client_kwargs, embedding_model, _ = _embedding_target(None)
-        else:
-            client_kwargs = {"api_key": settings.OPENAI_API_KEY, "base_url": settings.OPENAI_BASE_URL or "https://api.openai.com/v1"}
-            embedding_model = "text-embedding-3-small"
-        log.info(
-            "PLAGIARISM_DETECTOR creating OpenAI client api_key_set=%s base_url=%s",
-            bool(client_kwargs["api_key"]),
-            settings.LOCAL_LLM_BASE_URL or settings.OPENAI_BASE_URL or "default",
-        )
-        client = OpenAI(**client_kwargs)
-
-        # Embed all items in a single batch
-        all_texts = generated_items + published_items
-        resp = client.embeddings.create(input=all_texts, model=embedding_model)
-        all_vecs = np.array([d.embedding for d in resp.data])
+        all_vecs = embed_items_sync(generated_items + published_items, model="text-embedding-3-small")
 
         # Split back into generated vs published
         gen_vecs = all_vecs[: len(generated_items)]

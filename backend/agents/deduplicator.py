@@ -19,6 +19,7 @@ from typing import List, Optional, Tuple
 import numpy as np
 
 from backend.schemas import DraftItem
+from backend.settings import settings
 
 logger = logging.getLogger("lmaig.deduplicator")
 
@@ -34,8 +35,8 @@ def deduplicate_items(
 
     Greedy single-pass clustering: an item is dropped if its embedding cosine
     similarity to any already-kept item exceeds ``threshold``. Deterministic and
-    order-preserving. Falls back to exact-string (lowercased) dedup when
-    embedding is unavailable.
+    order-preserving. Falls back to exact-string (lowercased) dedup in mock mode
+    and when embedding is unavailable.
 
     Args:
         items: Draft items to deduplicate.
@@ -57,11 +58,10 @@ def deduplicate_items(
             compute_cosine_similarity_matrix,
             embed_items_sync,
         )
-        from backend.settings import settings as _settings
 
-        model = embedding_model or _settings.PFA_EMBEDDING_MODEL
-        embeddings = embed_items_sync(texts, model=model)
-        sim = compute_cosine_similarity_matrix(embeddings)
+        if settings.APP_MODE != "mock":
+            embeddings = embed_items_sync(texts, model=embedding_model or settings.PFA_EMBEDDING_MODEL)
+            sim = compute_cosine_similarity_matrix(embeddings)
     except Exception as e:  # noqa: BLE001 — embedding may be unavailable/offline
         logger.warning(
             "DEDUP embedding unavailable (%s) — falling back to exact-string", e,

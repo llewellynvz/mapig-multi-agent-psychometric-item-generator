@@ -137,7 +137,7 @@ def _is_live(entry: Dict[str, Any]) -> bool:
     except (KeyError, TypeError, ValueError):
         return False
     age = (_dt.datetime.now(tz=_dt.timezone.utc) - updated).total_seconds()
-    return age < _RUN_STATUS_STALE_SECONDS
+    return age < max(_RUN_STATUS_STALE_SECONDS, settings.PIPELINE_TIME_BUDGET_SECS + 3600)
 
 
 class _PydanticSerializationFilter(logging.Filter):
@@ -501,7 +501,7 @@ async def generate_items_stream(
         no await between locked() and acquire(), so the acquire can't block."""
         if _GENERATION_SLOTS.locked():
             _set_run_status(thread_id, run_id, status="error", error="Generation capacity reached")
-            yield f"data: {json.dumps({'type': 'error', 'message': 'Generation capacity reached (2 concurrent runs). Retry shortly.'})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'message': f'Generation capacity reached ({_MAX_RUNS} concurrent runs). Retry shortly.'})}\n\n"
             return
         await _GENERATION_SLOTS.acquire()
         try:

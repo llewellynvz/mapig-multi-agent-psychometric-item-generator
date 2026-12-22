@@ -6,20 +6,27 @@ Usage, from the repo root:
 from cryptography.fernet import Fernet
 
 from backend.agents.derivative_guard import DEFAULT_LIBRARY_PATH, encrypted_path
-from backend.setup_api import env_path, read_env, write_env
+from backend.settings import settings
+from backend.setup_api import env_path, write_env
 
 KEY_NAME = "PUBLISHED_LIBRARY_KEY"
 
 
 def main() -> None:
     plain = DEFAULT_LIBRARY_PATH.read_bytes()
-    key = read_env().get(KEY_NAME)
+    target = encrypted_path(DEFAULT_LIBRARY_PATH)
+    key = settings.PUBLISHED_LIBRARY_KEY
+    if not key and target.exists():
+        raise SystemExit(
+            f"{target} exists but {KEY_NAME} is not set. A new key would lock out everyone who has the old one. "
+            f"Put the old key in {env_path()}, or delete the file first to start with a new key."
+        )
     if not key:
         key = Fernet.generate_key().decode()
         write_env({KEY_NAME: key})
-    target = encrypted_path(DEFAULT_LIBRARY_PATH)
+        print(f"Saved a new {KEY_NAME} in {env_path()}.")
     target.write_bytes(Fernet(key).encrypt(plain))
-    print(f"Wrote {target}. The key is {KEY_NAME} in {env_path()}.")
+    print(f"Wrote {target}.")
 
 
 if __name__ == "__main__":

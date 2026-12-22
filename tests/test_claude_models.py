@@ -1,6 +1,7 @@
 import pytest
 
 from backend.agents import llm_factory as lf
+from backend.pricing import MODEL_PRICES_PER_MTOK, _price_key
 from backend.settings import settings
 
 
@@ -18,10 +19,14 @@ def _sent_temperature(client):
     return payload.get("temperature", payload.get("extra_body", {}).get("temperature"))
 
 
-def test_defaults_avoid_retired_models():
-    fields = type(settings).model_fields
-    assert fields["CLAUDE_MAIN_MODEL"].default == "claude-sonnet-4-6"
-    assert fields["OPENAI_MODEL"].default == "gpt-5.2"
+@pytest.mark.parametrize("field", ["CLAUDE_MAIN_MODEL", "VALIDATOR_MODEL", "OPENAI_MODEL", "CHATGPT_CRITIC_MODEL", "AUX_OPENAI_MODEL"])
+def test_every_default_model_has_a_listed_price(field):
+    assert _price_key(type(settings).model_fields[field].default) in MODEL_PRICES_PER_MTOK
+
+
+def test_an_empty_temperature_leaves_the_model_default(monkeypatch):
+    monkeypatch.setenv("OPENAI_TEMPERATURE", "")
+    assert type(settings)(_env_file=None).OPENAI_TEMPERATURE is None
 
 
 @pytest.mark.parametrize("base_url", [None, "https://openrouter.ai/api/v1"])

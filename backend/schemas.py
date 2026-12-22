@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, conint, field_validator
@@ -66,9 +67,8 @@ class UserRequest(BaseModel):
             "Minimum items a facet must retain (multi-dimensional constructs). "
             "3 is the just-identification floor for a single factor; below it a "
             "facet can collapse into a Heywood case. Enforced by the PFA pruner "
-            "AND the post-dedup finalize guard. When facets times this floor "
-            "exceeds item_count, the floor wins and more items than item_count "
-            "are returned."
+            "AND the post-dedup finalize guard. When it exceeds item_count, every "
+            "facet gets this number instead."
         ),
     )
 
@@ -304,13 +304,15 @@ ReviewType = Literal["linguistic", "bias", "content"]
 
 
 _SEVERITY_WORD_MAP = [
-    # Ordered most-specific first so "needs revision" wins over "revision".
     ("critical", 5), ("blocking", 5), ("severe", 5),
     ("high", 4), ("major", 4), ("significant", 4),
     ("moderate", 3), ("medium", 3), ("needs revision", 3), ("revision", 3),
     ("minor", 2), ("cosmetic", 2),
     ("low", 1), ("nitpick", 1), ("trivial", 1),
 ]
+
+
+_NEGATED_WORD = re.compile(r"\b(?:not|non|no|never|isn.?t)[\s-]+(?:(?:an?|very|really|so|too|that)\s+)*\w+")
 
 
 class ReviewComment(BaseModel):
@@ -330,7 +332,7 @@ class ReviewComment(BaseModel):
         description="What is wrong and why it matters. Maximum ~70 words.",
     )
     severity: conint(ge=1, le=5) = Field(
-        ..., description="1=nitpick, 3=needs revision, 5=blocking"
+        default=3, description="1=nitpick, 3=needs revision, 5=blocking"
     )
     suggested_edit: Optional[str] = Field(
         default=None,
@@ -351,7 +353,7 @@ class ReviewComment(BaseModel):
         """
         if v is None:
             return 3
-        if isinstance(v, bool):  # bool is an int subclass — handle before int
+        if isinstance(v, bool):
             return 5 if v else 1
         if isinstance(v, int):
             return max(1, min(5, v))
@@ -363,8 +365,9 @@ class ReviewComment(BaseModel):
                 return max(1, min(5, int(round(float(s)))))
             except (ValueError, TypeError):
                 pass
+            stated = _NEGATED_WORD.sub(" ", s)
             for word, val in _SEVERITY_WORD_MAP:
-                if word in s:
+                if re.search(rf"\b{word}\b", stated):
                     return val
         return 3
 

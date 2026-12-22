@@ -115,6 +115,7 @@ def test_stream_reports_capacity_instead_of_queueing(monkeypatch):
     monkeypatch.setattr(main.settings, "APP_MODE", "mock")
     monkeypatch.setattr(main, "_reject_if_unavailable", lambda: None)
     monkeypatch.setattr(main, "_GENERATION_SLOTS", asyncio.Semaphore(0))
+    monkeypatch.setattr(main, "_MAX_RUNS", 1)
     body = {
         "construct_name": "Trait",
         "construct_definition": "A single test trait for the pipeline.",
@@ -126,7 +127,16 @@ def test_stream_reports_capacity_instead_of_queueing(monkeypatch):
         resp = client.post("/v1/generate-items-stream", json=body)
 
     assert resp.status_code == 200
-    assert "Generation capacity reached" in resp.text
+    assert "Generation capacity reached (1 concurrent runs)" in resp.text
+
+
+def test_a_run_is_not_stale_within_the_pipeline_budget(monkeypatch):
+    monkeypatch.setattr(main.settings, "PIPELINE_TIME_BUDGET_SECS", 14_400)
+    started = main._dt.datetime.now(tz=main._dt.timezone.utc) - main._dt.timedelta(hours=4)
+
+    assert main._is_live({"status": "running", "updated_at": started.isoformat()})
+    monkeypatch.setattr(main.settings, "PIPELINE_TIME_BUDGET_SECS", 1800)
+    assert not main._is_live({"status": "running", "updated_at": started.isoformat()})
 
 
 def test_embedding_cache_fetches_each_text_once(monkeypatch):

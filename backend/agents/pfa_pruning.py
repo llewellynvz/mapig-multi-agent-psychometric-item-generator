@@ -19,9 +19,8 @@ import logging
 import time as _time
 from typing import List, Optional, Tuple
 
-from backend.agents.item_writer import _is_multi_facet
 from backend.agents.pfa_estimator import run_pfa
-from backend.agents.facet_utils import facet_key
+from backend.agents.facet_utils import facet_key, is_multi_facet
 from backend.schemas import DraftItem, FacetMapperResponse, PFAResult
 from backend.settings import settings
 
@@ -37,7 +36,7 @@ def _facet_counts(items: List[DraftItem]) -> dict[str, int]:
 
 
 def _unmapped_positions(items: List[DraftItem], facet_mapping: Optional[FacetMapperResponse]) -> List[int]:
-    if not _is_multi_facet(facet_mapping):
+    if not is_multi_facet(facet_mapping):
         return []
     names = {facet_key(f.facet_name) for f in facet_mapping.facets}
     return [i for i, it in enumerate(items) if facet_key(it.facet_name) not in names]
@@ -111,10 +110,7 @@ def prune_items(
     # "keep at least one item total" — uninformative and overly restrictive
     # when items have inconsistent facet_name values from the regen path.
     # Bypass the constraint so pruning can always drop the weakest item.
-    is_unidimensional = bool(
-        facet_mapping is not None
-        and getattr(facet_mapping, "is_unidimensional", False)
-    )
+    is_unidimensional = facet_mapping is not None and not is_multi_facet(facet_mapping)
 
     if len(items) <= target_count:
         logger.info(

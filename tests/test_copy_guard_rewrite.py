@@ -428,6 +428,16 @@ def test_final_copy_delete_warns_when_a_facet_falls_below_floor(monkeypatch):
     assert sum("'Dedication' has 2 item(s) in the final set" in w for w in final.audit.warnings) == 1
 
 
+def test_a_failed_copy_check_is_named_in_the_audit(monkeypatch):
+    _guard_on(monkeypatch)
+    monkeypatch.setattr(graph.settings, "PFA_ENABLED", False)
+    monkeypatch.setattr(graph, "load_published_library", lambda: json.loads("{broken"))
+
+    final = graph.finalize_node(_state(_items()))["final_output"]
+
+    assert sum("wording check against published items failed" in w for w in final.audit.warnings) == 1
+
+
 def test_local_mode_exports_no_costs(monkeypatch):
     _guard_on(monkeypatch)
     monkeypatch.setattr(graph.settings, "PFA_ENABLED", False)

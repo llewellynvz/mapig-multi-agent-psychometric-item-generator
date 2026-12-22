@@ -36,7 +36,7 @@ A finished run returns these results.
 | Comparison | One instrument for the same construct and one for a related construct |
 | Audit record | Run identifiers, stop reason, warnings and cost |
 
-The browser saves your last result and your inputs on this computer, and they come back when you open MAPIG in the same browser again. Starting another run deletes the saved result, so first download a result you want to keep as CSV, JSON or Markdown. The JSON file holds the complete result. **Clear Results** at the top of the page removes the result and keeps your inputs. On a shared computer, clear the site data of the browser when you finish.
+The browser saves your last result and your inputs on this computer, and they come back when you open MAPIG in the same browser again. Starting another run or choosing **Edit Setup** deletes the saved result, so first download a result you want to keep as CSV, JSON or Markdown. The JSON file holds the complete result. **Clear Results** at the top of the page removes the result and keeps your inputs. On a shared computer, clear the site data of the browser when you finish.
 
 ### How many items a run writes
 
@@ -147,7 +147,7 @@ For OpenRouter, put its key in `CLAUDE_API_KEY` and add `CLAUDE_BASE_URL=https:/
 
 ## How the pipeline works
 
-The workflow is a LangGraph graph with 14 nodes in [`backend/graph.py`](./backend/graph.py). Lee et al. (2025) describe a related framework for generating items with several agents. The prompt of the psychometric expert draws on standard works on scale development (AERA et al., 2014; DeVellis & Thorpe, 2021; Kline, 2015).
+The workflow is a LangGraph graph with 14 nodes in [`backend/graph.py`](./backend/graph.py). Lee et al. (2026) describe a related framework for generating items with several agents. The prompt of the psychometric expert draws on standard works on scale development (AERA et al., 2014; DeVellis & Thorpe, 2021; Kline, 2015).
 
 | Phase | What happens | Nodes |
 |---|---|---|
@@ -435,14 +435,14 @@ Proprietary. Personal, academic, and internal research use is permitted. Redistr
 - American Educational Research Association, American Psychological Association, & National Council on Measurement in Education. (2014). *Standards for educational and psychological testing*.
 - Christensen, A. P., Garrido, L. E., & Golino, H. (2023). Unique variable analysis: A network psychometrics method to detect local dependence. *Multivariate Behavioral Research*, *58*(6), 1165–1182. https://doi.org/10.1080/00273171.2023.2194606
 - Clark, L. A., & Watson, D. (1995). Constructing validity: Basic issues in objective scale development. *Psychological Assessment*, *7*(3), 309–319. https://doi.org/10.1037/1040-3590.7.3.309
-- DeVellis, R. F., & Thorpe, C. T. (2021). *Scale development: Theory and applications*. Sage.
+- DeVellis, R. F., & Thorpe, C. T. (2021). *Scale development: Theory and applications* (5th ed.). Sage.
 - Golino, H. F., & Epskamp, S. (2017). Exploratory graph analysis: A new approach for estimating the number of dimensions in psychological research. *PLOS ONE*, *12*(6), e0174035. https://doi.org/10.1371/journal.pone.0174035
-- Hommel, B. E., & Arslan, R. C. (2025). Language models accurately infer correlations between psychological items and scales from text alone. *Advances in Methods and Practices in Psychological Science*, *8*(4). https://doi.org/10.1177/25152459251377093
+- Hommel, B. E., & Arslan, R. C. (2025). Language models accurately infer correlations between psychological items and scales from text alone. *Advances in Methods and Practices in Psychological Science*, *8*(4), Article 25152459251377093. https://doi.org/10.1177/25152459251377093
 - Jena, L. K., & Pradhan, S. (2018). Conceptualizing and validating workplace belongingness scale. *Journal of Organizational Change Management*, *31*(2), 451–462. https://doi.org/10.1108/JOCM-05-2017-0195
 - Keane, D., & McNaughton, R. (2026). *Using generative AI to enhance psychometric scale development in market research*. SSRN. https://doi.org/10.2139/ssrn.7806267
 - Kline, P. (2015). *A handbook of test construction: Introduction to psychometric design*. Routledge.
 - Krippendorff, K. (2018). *Content analysis: An introduction to its methodology* (4th ed.). Sage.
-- Lee, P., Son, M., & Jia, Z. (2025). AI-powered automatic item generation for psychological tests: A conceptual framework for an LLM-based multi-agent AIG system. *Journal of Business and Psychology*, *41*(1), 71–99. https://doi.org/10.1007/s10869-025-10067-y
+- Lee, P., Son, M., & Jia, Z. (2026). AI-powered automatic item generation for psychological tests: A conceptual framework for an LLM-based multi-agent AIG system. *Journal of Business and Psychology*, *41*(1), 71–99. https://doi.org/10.1007/s10869-025-10067-y
 - Lorenzo-Seva, U., & ten Berge, J. M. F. (2006). Tucker's congruence coefficient as a meaningful index of factor similarity. *Methodology*, *2*(2), 57–64. https://doi.org/10.1027/1614-2241.2.2.57
 - Lorenzo-Seva, U., Timmerman, M. E., & Kiers, H. A. L. (2011). The Hull method for selecting the number of common factors. *Multivariate Behavioral Research*, *46*(2), 340–364. https://doi.org/10.1080/00273171.2011.564527
 - Mulaik, S. A. (2010). *Foundations of factor analysis* (2nd ed.). CRC Press.

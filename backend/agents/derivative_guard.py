@@ -53,22 +53,12 @@ def load_published_library(path=None) -> List[Tuple[str, str]]:
     ``{"text": ..., "instrument": ...}`` / plain strings.
     """
     data = json.loads(_read_library(pathlib.Path(path) if path else DEFAULT_LIBRARY_PATH))
-    flat: List[Tuple[str, str]] = []
     if isinstance(data, dict):
-        for instrument, items in data.items():
-            if isinstance(items, list):
-                for text in items:
-                    if isinstance(text, str) and text.strip():
-                        flat.append((duplicate_key(text), instrument))
-    elif isinstance(data, list):
-        for entry in data:
-            if isinstance(entry, str):
-                flat.append((duplicate_key(entry), "published"))
-            elif isinstance(entry, dict):
-                text = entry.get("text", "")
-                if text.strip():
-                    flat.append((duplicate_key(text), entry.get("instrument", "published")))
-    return flat
+        pairs = [(text, name) for name, texts in data.items() if isinstance(texts, list) for text in texts]
+    else:
+        entries = [e if isinstance(e, dict) else {"text": e} for e in data]
+        pairs = [(e.get("text"), e.get("instrument", "published")) for e in entries]
+    return [(duplicate_key(text), name) for text, name in pairs if isinstance(text, str) and text.strip()]
 
 
 def find_derivative_items(

@@ -1723,6 +1723,7 @@ def finalize_node(state: GraphState) -> GraphState:
                         ]
             except Exception as e:  # noqa: BLE001
                 logger.warning("FINALIZE_DERIVATIVE_GUARD failed: %s", type(e).__name__)
+                audit.warnings = [*audit.warnings, "The wording check against published items failed, so copies may remain."]
 
         deduped_items = _trim_to_request(deduped_items, state)
         earlier = [w for w in audit.warnings if not w.startswith("facet '")]

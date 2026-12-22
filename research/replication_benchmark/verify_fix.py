@@ -8,11 +8,16 @@ with the known-good structure (~94.7% recovery, item 13 the only reverse-keyed m
 """
 
 import json
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1]))
 
 from backend.agents.pfa_estimator import run_pfa
 from backend.schemas import DraftItem, FacetDefinition, FacetMapperResponse
 
-with open("tier2_benchmark/instruments.json") as f:
+with open(HERE / "instruments.json") as f:
     data = json.load(f)
 
 cbi = next(i for i in data["instruments"] if i["id"] == "cbi")

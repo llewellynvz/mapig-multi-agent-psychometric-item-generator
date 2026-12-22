@@ -1,5 +1,7 @@
 import sys, json
-sys.path.insert(0, "/home/ldb/projects/mapig")
+from pathlib import Path
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1]))
 import numpy as np
 import logging
 logging.basicConfig(level=logging.WARNING)
@@ -8,7 +10,7 @@ from scipy.optimize import linear_sum_assignment
 from backend.schemas import DraftItem, FacetDefinition, FacetMapperResponse
 from backend.agents.pfa_estimator import run_pfa, tuckers_congruence
 
-DATA = "/home/ldb/projects/mapig/tier2_benchmark/instruments.json"
+DATA = HERE / "instruments.json"
 
 
 def load_instruments(path=DATA):

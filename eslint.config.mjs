@@ -12,12 +12,8 @@ const eslintConfig = [
       "build/**",
       "coverage/**",
       "next-env.d.ts",
-      "playwright-report/**",
-      "test-results/**",
-      "playwright/.cache/**",
       ".venv/**",
       "desktop/**",
-      "tier3/**",
     ],
   },
   {

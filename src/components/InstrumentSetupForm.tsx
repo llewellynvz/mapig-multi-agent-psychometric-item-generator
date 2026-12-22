@@ -444,7 +444,7 @@ export const InstrumentSetupForm = React.forwardRef<InstrumentSetupFormRef, Inst
                     <li key={m.name}>
                       {m.name}
                       {m.in_use ? " (in use)" : ""}
-                      {m.long_prompts ? "" : " (needs num_ctx 32768, see ollama/Modelfile)"}
+                      {m.long_prompts ? "" : " (needs num_ctx 32768, see scripts/Modelfile)"}
                     </li>
                   ))}
                 </ul>

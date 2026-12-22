@@ -1,5 +1,7 @@
 import sys, json, asyncio, logging, time
-sys.path.insert(0, "/home/ldb/projects/mapig")
+from pathlib import Path
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1]))
 logging.basicConfig(level=logging.WARNING)
 
 import numpy as np
@@ -8,7 +10,7 @@ from backend.checkpoint_config import create_checkpointer
 from backend.schemas import UserRequest
 from backend.agents.correlation_estimator import embed_items_sync, compute_cosine_similarity_matrix
 
-OUT = "/home/ldb/projects/mapig/tier2_benchmark/gen_results_burnout_v2.jsonl"
+OUT = HERE / "results/gen_results_burnout_v2.jsonl"
 
 # CBI-faithful definition (Kristensen et al. 2005; Borritz & Kristensen 1999):
 #   Personal  = exhaustion generally, NOT attributed to work

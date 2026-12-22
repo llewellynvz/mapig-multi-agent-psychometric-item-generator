@@ -1,6 +1,7 @@
 import json, re, difflib, os, sys
+from pathlib import Path
 
-ROOT = "/home/ldb/projects/mapig"
+HERE = Path(__file__).resolve().parent
 
 
 def normalize(s):
@@ -11,7 +12,7 @@ def normalize(s):
 
 
 def load_published():
-    with open(os.path.join(ROOT, "tier2_benchmark/instruments.json")) as f:
+    with open(HERE / "instruments.json") as f:
         data = json.load(f)
     out = {}
     for inst in data["instruments"]:
@@ -36,7 +37,7 @@ def load_generated(path, store):
 def main():
     published = load_published()
     generated = {}
-    load_generated(os.path.join(ROOT, "tier2_benchmark/gen_results.jsonl"), generated)
+    load_generated(HERE / "results/gen_results.jsonl", generated)
 
     id_map = {"swls": "swls", "grit": "grit-s", "uwes": "uwes-9", "burnout": "cbi"}
 

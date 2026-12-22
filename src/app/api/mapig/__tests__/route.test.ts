@@ -38,6 +38,7 @@ describe('/api/mapig proxy route', () => {
       headers: {
         'content-type': 'application/json',
         'x-thread-id': 'thread-123',
+        origin: 'http://other.test',
         'x-api-key': 'client-supplied',
         cookie: 'session=abc',
       },
@@ -51,6 +52,7 @@ describe('/api/mapig proxy route', () => {
     expect(init.method).toBe('POST');
     expect(headers.get('x-api-key')).toBe('secret-key');
     expect(headers.get('x-thread-id')).toBe('thread-123');
+    expect(headers.get('origin')).toBe('http://other.test');
     expect(headers.get('content-type')).toBe('application/json');
     expect(headers.get('cookie')).toBeNull();
     expect(new TextDecoder().decode(init.body as ArrayBuffer)).toBe('{"construct_name":"Grit"}');

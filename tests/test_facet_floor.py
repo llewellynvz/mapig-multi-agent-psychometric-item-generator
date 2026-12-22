@@ -92,3 +92,27 @@ def test_warns_when_facet_cannot_reach_floor():
     assert _facet_counts(final)["B"] == 2  # restored B1, but only 2 exist in total
     assert len(warnings) == 1
     assert "B" in warnings[0]
+
+
+def test_does_not_restore_an_exact_duplicate_of_a_kept_item():
+    original = [_item("A0", "A"), _item("A0", "A"), _item("A1", "A"), _item("A2", "A")] + [_item(f"{f}{n}", f) for f in ("B", "C") for n in range(3)]
+    dropped = [1, 3]
+    kept = [it for i, it in enumerate(original) if i not in dropped]
+
+    final, still_dropped, _ = _enforce_facet_floor(kept, original, dropped, min_per_facet=3)
+
+    texts = [it.item_text for it in final]
+    assert len(texts) == len(set(texts))
+    assert _facet_counts(final)["A"] == 3 and still_dropped == [1]
+
+
+def test_restores_distinct_non_latin_items():
+    texts = ["我感到筋疲力尽", "我每天都很累", "我早上起床时很累"]
+    original = [DraftItem(item_text=t, construct_name="Test Construct", rationale="Targets the assigned facet.", facet_name="A") for t in texts]
+    original += [_item(f"{f}{n}", f) for f in ("B", "C") for n in range(3)]
+    dropped = [1, 2]
+    kept = [it for i, it in enumerate(original) if i not in dropped]
+
+    final, still_dropped, _ = _enforce_facet_floor(kept, original, dropped, min_per_facet=3)
+
+    assert _facet_counts(final)["A"] == 3 and still_dropped == []

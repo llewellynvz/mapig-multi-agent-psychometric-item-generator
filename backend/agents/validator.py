@@ -302,23 +302,22 @@ def validate_items(
             model_name = settings.AZURE_FRONTIER_DEPLOYMENT
         elif attempt >= 2:
             # Retry: Opus with higher temperature to force score differentiation.
-            model = get_claude_chat_model(model="claude-opus-4-6", temperature=0.5)
-            model_name = "claude-opus-4-6"
+            model = get_claude_chat_model(model=settings.VALIDATOR_MODEL, temperature=0.5)
+            model_name = settings.VALIDATOR_MODEL
             # Surface Sonnet → Opus transition explicitly in logs so we can
             # measure how often the smart_validation tier escalates.
             logger.info(
-                "VALIDATOR_MODEL_ESCALATION attempt=%d from=claude-sonnet-4-5 "
-                "to=claude-opus-4-6 reason=retry_after_failure",
-                attempt,
+                "VALIDATOR_MODEL_ESCALATION attempt=%d from=%s to=%s reason=retry_after_failure",
+                attempt, settings.CLAUDE_MAIN_MODEL, settings.VALIDATOR_MODEL,
             )
         elif _use_smart_validation():
             # Smart validation: Sonnet for first attempt
-            model = get_claude_chat_model(model="claude-sonnet-4-5")
-            model_name = "claude-sonnet-4-5"
+            model = get_claude_chat_model(model=settings.CLAUDE_MAIN_MODEL)
+            model_name = settings.CLAUDE_MAIN_MODEL
         else:
             # Smart validation disabled: use default Opus
-            model = get_claude_chat_model(model="claude-opus-4-6")
-            model_name = "claude-opus-4-6"
+            model = get_claude_chat_model(model=settings.VALIDATOR_MODEL)
+            model_name = settings.VALIDATOR_MODEL
 
         logger.info(
             "VALIDATOR model_selected=%s attempt=%d smart_validation=%s items=%d",

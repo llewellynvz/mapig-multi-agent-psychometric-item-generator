@@ -7,6 +7,7 @@ import datetime as _dt
 import os as _os
 import time as _time
 import uuid
+from types import SimpleNamespace
 from typing import Any, Dict, List, Literal, Optional
 
 from typing_extensions import TypedDict
@@ -21,12 +22,13 @@ from backend.agents.sanitizer import (
 from backend.agents.bias_reviewer import review_bias
 from backend.agents.critic import _downgrade_construct_level_bias, decide as critic_decide
 from backend.agents.facet_utils import facet_key
-from backend.agents.item_writer import write_items
+from backend.agents.item_writer import assign_by_facet, regeneration_quota, write_items
 from backend.agents.linguistic_reviewer import review_linguistic
 from backend.agents.meta_editor import DISCARDED_PASS_PREFIX, revise_items
 from backend.agents.retrieval_agent import retrieve_evidence
 from backend.agents.correlation_estimator import EmbeddingsUnavailable
 from backend.agents.llm_utils import TokenUsage
+from backend.pricing import call_cost
 from backend.schemas import (
     AbbreviatedRequest,
     AuditMetadata,
@@ -62,48 +64,50 @@ def _accumulate_tokens(state: GraphState, usage: TokenUsage) -> dict:
         usage: Token usage from LLM call
 
     Returns:
-        Dict with updated token counters
+        Dict with updated token counters and per-group cost in USD
     """
     model_name = usage.model_name.lower()
     opus_tokens = state.get("opus_tokens_used", 0)
     sonnet_tokens = state.get("sonnet_tokens_used", 0)
     openai_tokens = state.get("openai_tokens_used", 0)
     chatgpt_tokens = state.get("chatgpt_tokens_used", 0)
-    gpt52_tokens = state.get("gpt52_tokens_used", 0)
-    gpt52_reasoning = state.get("gpt52_reasoning_tokens", 0)
-    gpt52_output = state.get("gpt52_output_tokens", 0)
+    cost_usd = dict(state.get("cost_usd") or {})
 
     # Accumulate cache metrics
     cache_read = state.get("cache_read_tokens", 0) + getattr(usage, "cache_read_input_tokens", 0)
     cache_creation = state.get("cache_creation_tokens", 0) + getattr(usage, "cache_creation_input_tokens", 0)
 
-    # Phase 7: GPT-5.2 routing with separate reasoning tracking
-    if "gpt-5.2" in model_name:
-        gpt52_tokens += usage.total_tokens
-        gpt52_reasoning += getattr(usage, "reasoning_tokens", 0)
-        gpt52_output += usage.output_tokens
-    elif "opus" in model_name:
+    if "opus" in model_name:
+        group = "opus"
         opus_tokens += usage.total_tokens
     elif "sonnet" in model_name or "claude" in model_name:
+        group = "sonnet"
         sonnet_tokens += usage.total_tokens
-    elif "gpt-4o" in model_name and "mini" not in model_name:
-        # GPT-4o (not mini) - used for ChatGPT critics toggle
+    elif ("gpt" in model_name or "openai" in model_name) and "mini" not in model_name:
+        group = "chatgpt"
         chatgpt_tokens += usage.total_tokens
     elif "gpt" in model_name or "openai" in model_name:
-        # Other OpenAI models (e.g., GPT-4o-mini from overrides)
+        group = "openai"
         openai_tokens += usage.total_tokens
     else:
         # Unknown model - add to sonnet as fallback
+        group = "sonnet"
         sonnet_tokens += usage.total_tokens
+
+    if usage.total_tokens and not settings.LOCAL_LLM_BASE_URL:
+        priced = call_cost(usage)
+        if priced is None:
+            logger.warning("COST_UNPRICED model=%s tokens=%d", usage.model_name, usage.total_tokens)
+        else:
+            cost_usd[group] = cost_usd.get(group, 0.0) + priced[0]
+            cost_usd["saved"] = cost_usd.get("saved", 0.0) + priced[1]
 
     return {
         "opus_tokens_used": opus_tokens,
         "sonnet_tokens_used": sonnet_tokens,
         "openai_tokens_used": openai_tokens,
         "chatgpt_tokens_used": chatgpt_tokens,
-        "gpt52_tokens_used": gpt52_tokens,
-        "gpt52_reasoning_tokens": gpt52_reasoning,
-        "gpt52_output_tokens": gpt52_output,
+        "cost_usd": cost_usd,
         "cache_read_tokens": cache_read,
         "cache_creation_tokens": cache_creation,
     }
@@ -175,10 +179,7 @@ class GraphState(TypedDict, total=False):
     sonnet_tokens_used: int
     openai_tokens_used: int
     chatgpt_tokens_used: int
-    # Phase 7: GPT-5.2 token tracking
-    gpt52_tokens_used: int
-    gpt52_reasoning_tokens: int
-    gpt52_output_tokens: int
+    cost_usd: Dict[str, float]
     # Phase 10: Whether GPT-5.2 is enabled for analytics
     gpt52_analytics_enabled: bool
 
@@ -213,7 +214,7 @@ def _utc_now() -> str:
 # On Vercel (which sets VERCEL=1) the function is killed at vercel.json's
 # maxDuration of 300s, and the time guards below must see that ceiling or
 # they never fire and the whole response is lost.
-_VERCEL_MAX_DURATION = 300 if _os.environ.get("VERCEL") else 1800
+_VERCEL_MAX_DURATION = 300 if _os.environ.get("VERCEL") else settings.PIPELINE_TIME_BUDGET_SECS
 
 
 def _remaining_seconds(state: GraphState) -> float:
@@ -331,9 +332,7 @@ def init_run(state: GraphState) -> GraphState:
             "sonnet_tokens_used": 0,
             "openai_tokens_used": 0,
             "chatgpt_tokens_used": 0,
-            "gpt52_tokens_used": 0,
-            "gpt52_reasoning_tokens": 0,
-            "gpt52_output_tokens": 0,
+            "cost_usd": {},
             "gpt52_analytics_enabled": state.get("user_request").use_gpt52_analytics if state.get("user_request") and hasattr(state.get("user_request"), "use_gpt52_analytics") else False,
             "cache_read_tokens": 0,
             "cache_creation_tokens": 0,
@@ -366,6 +365,13 @@ def retrieve_node(state: GraphState) -> GraphState:
                 if e.source_id not in seen:
                     evidence.append(e)
                     seen.add(e.source_id)
+        elif settings.SEARCH_PROVIDER == "openalex":
+            from backend.agents.openalex_search import surf_openalex
+            seen = {e.source_id for e in evidence}
+            for e in surf_openalex(state["user_request"]).evidence:
+                if e.source_id not in seen:
+                    evidence.append(e)
+                    seen.add(e.source_id)
 
         web_count = len(evidence) - local_count
         logger.info(f"EVIDENCE_DEPTH total={len(evidence)} web={web_count} local={local_count}")
@@ -382,15 +388,20 @@ def _check_item_diversity(items: List[DraftItem]) -> None:
     """
     if len(items) < 3:
         return
+    if settings.APP_MODE == "mock":
+        return
     try:
         from openai import OpenAI
         import numpy as np
-        client = OpenAI(
-            api_key=settings.OPENAI_API_KEY,
-            base_url=settings.OPENAI_BASE_URL or "https://api.openai.com/v1",
-        )
+        if settings.LOCAL_LLM_BASE_URL:
+            from backend.agents.correlation_estimator import _embedding_target
+            client_kwargs, embedding_model, _ = _embedding_target(None)
+        else:
+            client_kwargs = {"api_key": settings.OPENAI_API_KEY, "base_url": settings.OPENAI_BASE_URL or "https://api.openai.com/v1"}
+            embedding_model = settings.EMBEDDING_MODEL
+        client = OpenAI(**client_kwargs)
         texts = [it.item_text for it in items]
-        resp = client.embeddings.create(input=texts, model=settings.EMBEDDING_MODEL)
+        resp = client.embeddings.create(input=texts, model=embedding_model)
         vecs = np.array([d.embedding for d in resp.data])
         norms = np.linalg.norm(vecs, axis=1, keepdims=True)
         norms = np.where(norms == 0, 1, norms)
@@ -421,13 +432,108 @@ def facet_mapper_node(state: GraphState) -> GraphState:
         logger.info("ELAPSED %.0fs at facet_mapper_node", _VERCEL_MAX_DURATION - _remaining_seconds(state))
         from backend.agents.facet_mapper import map_facets
 
-        resp, usage = map_facets(state["user_request"], state.get("evidence", []))
+        request = state["user_request"]
+        resp, usage = map_facets(request, state.get("evidence", []))
         token_update = _accumulate_tokens(state, usage)
+        total = sum(max(f.target_item_count, request.min_items_per_facet) for f in resp.facets)
 
         return {
             "facet_mapping": resp,
+            "user_request": request.model_copy(update={"item_count": total}),
             **token_update,
         }
+
+
+def _apply_derivative_guard(
+    items: List[DraftItem],
+    request: UserRequest,
+    evidence: List[EvidenceChunk],
+    facet_mapping,
+    base_state: dict,
+) -> tuple[dict, List[tuple]]:
+    """Regenerate items that reproduce published instrument text.
+
+    Mutates ``items`` in place, replacing flagged near-copies with regenerated
+    originals. ``base_state`` carries token counters as of the initial item write
+    so regeneration usage accumulates on top. Returns (token_update, audit).
+    """
+    from backend.agents.derivative_guard import find_derivative_items, load_published_library
+    from backend.agents.item_writer import merge_replacements, other_items_note, write_items
+
+    library = load_published_library()
+    if not library:
+        return {}, []
+
+    audit: List[tuple] = []
+    acc = dict(base_state)
+    token_update: dict = {}
+
+    for attempt in range(settings.DERIVATIVE_GUARD_MAX_RETRIES):
+        flagged = find_derivative_items(items, library, settings.DERIVATIVE_GUARD_THRESHOLD)
+        if not flagged:
+            break
+        audit.extend(flagged)
+        for (i, match, instrument, ratio) in flagged:
+            logger.warning(
+                "DERIVATIVE_GUARD attempt=%d ratio=%.3f instrument=%s\n  item=%r\n  match=%r",
+                attempt, ratio, instrument, items[i].item_text, match,
+            )
+
+        indices = [i for (i, *_rest) in flagged]
+        forbidden = "\n".join(f"- {m}" for (_i, m, _inst, _r) in flagged)
+        feedback = (
+            "ORIGINALITY REGENERATION REQUIRED. Rewrite these items from scratch using "
+            "a different angle and wording. Do NOT reproduce these published phrasings:\n"
+            + forbidden
+        )
+        note = other_items_note(items, indices)
+        modified = request.model_copy(deep=True)
+        modified.human_feedback = feedback + ("\n\n" + note if note else "")
+        modified.previous_items = [items[i].item_text for i in indices]
+        modified.item_count = len(indices)
+
+        replaced = [items[i] for i in indices]
+        resp, usage = write_items(
+            modified, evidence, facet_mapping=facet_mapping,
+            quota=regeneration_quota(replaced, facet_mapping),
+        )
+        items[:] = merge_replacements(items, indices, assign_by_facet(replaced, resp.items))
+
+        token_update = _accumulate_tokens(acc, usage)
+        acc.update(token_update)
+
+    return token_update, audit
+
+
+def _keep_unrepeated(before: List[DraftItem], after: List[DraftItem], source: str) -> List[DraftItem]:
+    """Undo any revision that makes an item repeat another item of the scale."""
+    from backend.agents.item_writer import _unique_items, merge_replacements
+
+    if len(before) != len(after):
+        return _unique_items(list(after))
+    changed = [i for i, (b, a) in enumerate(zip(before, after)) if b.item_text != a.item_text]
+    return merge_replacements(list(before), changed, [after[i] for i in changed], source=source)
+
+
+def _guard_items(items: List[DraftItem], state: GraphState, token_update: dict) -> dict:
+    """Rewrite near-copies of published items in place and add the rewrite tokens to ``token_update``."""
+    if settings.APP_MODE == "mock" or not settings.DERIVATIVE_GUARD_ENABLED or not items:
+        return token_update
+    if _remaining_seconds(state) < 60:
+        logger.warning("DERIVATIVE_GUARD skipped: %.0fs left, final check will delete any copy", _remaining_seconds(state))
+        return token_update
+    try:
+        guard_tokens, _audit = _apply_derivative_guard(
+            items,
+            state["user_request"],
+            state.get("evidence", []),
+            state.get("facet_mapping"),
+            {**state, **token_update},
+        )
+        return {**token_update, **guard_tokens}
+    except Exception as e:  # noqa: BLE001 — guard must never break generation
+        logger.warning("DERIVATIVE_GUARD failed: %s", e)
+        return token_update
 
 
 def item_writer_node(state: GraphState) -> GraphState:
@@ -443,6 +549,11 @@ def item_writer_node(state: GraphState) -> GraphState:
             overgenerate=overgenerate,
         )
         token_update = _accumulate_tokens(state, usage)
+
+        # Derivative guard: regenerate items that reproduce published instrument
+        # text (verbatim/near-verbatim) before they flow into validation.
+        if resp is not None:
+            token_update = _guard_items(resp.items, state, token_update)
 
         # Non-blocking diversity check (warning only)
         if settings.APP_MODE != "mock" and resp is not None:
@@ -610,12 +721,13 @@ def validation_node(state: GraphState) -> Command[Literal["regenerate_items_node
         # already burned 150s+ and validation still failed, a third attempt
         # virtually guarantees a Vercel timeout. Force-accept now and let the
         # downstream nodes (reviewers + meta-editor + PFA + finalize) run.
-        budget_exhausted = rem_sec < 60 or elapsed > 150
+        bail_after = 150 * _VERCEL_MAX_DURATION / 1800
+        budget_exhausted = rem_sec < 60 or elapsed > bail_after
         if attempt >= max_attempts or budget_exhausted:
             # Max retries exhausted or time budget low; accept best available
             if rem_sec < 60:
                 logger.warning(f"Vercel budget low ({rem_sec:.0f}s left). Skipping item regeneration.")
-            elif elapsed > 150:
+            elif elapsed > bail_after:
                 logger.warning(
                     f"VALIDATION_BAIL_EARLY elapsed={elapsed:.0f}s remaining={rem_sec:.0f}s "
                     f"(attempt={attempt}/{max_attempts}). Force-accepting to leave budget for downstream steps."
@@ -648,6 +760,10 @@ def validation_node(state: GraphState) -> Command[Literal["regenerate_items_node
                         "QUALITY_GATE_FALLBACK forced top-%d items below threshold scores=%s pass_threshold=%.1f",
                         len(passing), forced_scores, _PASS_THRESHOLD,
                     )
+                passing = _restore_facet_floor_at_gate(
+                    validation_results, passing, draft_items,
+                    state["user_request"].min_items_per_facet, state.get("facet_mapping"),
+                )
                 # Keep surviving items in their original order (the top-3
                 # fallback above sorts by score), plus any item that has no
                 # validation at all: nothing says it failed, and finalize_node
@@ -719,7 +835,7 @@ def regenerate_items_node(state: GraphState) -> GraphState:
     """Regenerate only items that failed validation."""
     with step("regenerate_items_node", state):
         logger.info("ELAPSED %.0fs at regenerate_items_node", _VERCEL_MAX_DURATION - _remaining_seconds(state))
-        from backend.agents.item_writer import write_items
+        from backend.agents.item_writer import merge_replacements, other_items_note, write_items
 
         validation_results = state.get("validation_results", [])
         draft_items = state.get("draft_items", [])
@@ -735,29 +851,28 @@ def regenerate_items_node(state: GraphState) -> GraphState:
             for dim_score in v.dimension_scores:
                 feedback_text += f"  - {dim_score.dimension} ({dim_score.score}/10): {dim_score.reasoning}\n"
 
-        # Create modified request with feedback
-        modified_request = state["user_request"].model_copy(deep=True)
-        modified_request.human_feedback = feedback_text
-        # item_index comes from the LLM; an out-of-range index would crash the run.
         failed_indices = [i for i in failed_indices if 0 <= i < len(draft_items)]
         if not failed_indices:
             logger.warning("REGENERATE skipped: no in-range failed item indices")
             return {}
+
+        # Create modified request with feedback
+        note = other_items_note(draft_items, failed_indices)
+        modified_request = state["user_request"].model_copy(deep=True)
+        modified_request.human_feedback = feedback_text + ("\n\n" + note if note else "")
         modified_request.previous_items = [draft_items[i].item_text for i in failed_indices]
         modified_request.item_count = len(failed_indices)
 
-        # Regenerate failed items (preserve facet guidance)
+        replaced = [draft_items[i] for i in failed_indices]
         resp, usage = write_items(
             modified_request,
             state.get("evidence", []),
             facet_mapping=state.get("facet_mapping"),
+            quota=regeneration_quota(replaced, state.get("facet_mapping")),
         )
         token_update = _accumulate_tokens(state, usage)
 
-        # Merge: keep accepted items, replace failed items
-        merged_items = draft_items.copy()
-        for idx, new_item in zip(failed_indices, resp.items):
-            merged_items[idx] = new_item
+        merged_items = merge_replacements(draft_items, failed_indices, assign_by_facet(replaced, resp.items))
 
         return {
             "draft_items": merged_items,
@@ -1022,8 +1137,11 @@ def meta_editor_node(state: GraphState) -> GraphState:
         history = list(state.get("iteration_history", []))
         history.append(snapshot)
 
+        revised = _keep_unrepeated(state.get("draft_items", []), list(resp.revised_items), "meta_editor")
+        token_update = _guard_items(revised, state, token_update)
+
         return {
-            "draft_items": resp.revised_items,
+            "draft_items": revised,
             "revision_plan": resp.revision_plan,
             "iteration_history": history,
             # Clear comments so each iteration reflects current draft only.
@@ -1032,6 +1150,32 @@ def meta_editor_node(state: GraphState) -> GraphState:
             "content_comments": [],
             **token_update,
         }
+
+
+def _restore_facet_floor_at_gate(validation_results, passing, draft_items, floor, facet_mapping):
+    """Keep the best-scoring dropped items of any facet that the quality gate pushed below the floor."""
+    if not facet_mapping or facet_mapping.is_unidimensional or len(facet_mapping.facets) < 2:
+        return passing
+
+    def facet_of(v):
+        return facet_key(draft_items[v.item_index].facet_name) if 0 <= v.item_index < len(draft_items) else None
+
+    kept = list(passing)
+    kept_idx = {v.item_index for v in kept}
+    for facet in facet_mapping.facets:
+        key = facet_key(facet.facet_name)
+        have = sum(1 for v in kept if facet_of(v) == key)
+        spare = sorted(
+            (v for v in validation_results if v.item_index not in kept_idx and facet_of(v) == key),
+            key=lambda v: v.weighted_score,
+            reverse=True,
+        )
+        for v in spare[: max(0, floor - have)]:
+            kept.append(v)
+            kept_idx.add(v.item_index)
+    if len(kept) > len(passing):
+        logger.warning("QUALITY_GATE_FACET_FLOOR restored=%d floor=%d", len(kept) - len(passing), floor)
+    return sorted(kept, key=lambda v: v.item_index)
 
 
 def _enforce_facet_floor(
@@ -1052,7 +1196,10 @@ def _enforce_facet_floor(
     if min_per_facet <= 1 or not dropped_indices:
         return kept, dropped_indices, []
 
+    from backend.agents.item_writer import duplicate_key
+
     dropped_set = set(dropped_indices)
+    kept_texts = {duplicate_key(it.item_text) for it in kept}
     counts: dict[str, int] = {}
     for it in kept:
         key = facet_key(it.facet_name)
@@ -1078,7 +1225,10 @@ def _enforce_facet_floor(
     for key, count in counts.items():
         if count >= min_per_facet:
             continue
-        candidates = dropped_by_facet.get(key, [])
+        candidates = [
+            i for i in dropped_by_facet.get(key, [])
+            if duplicate_key(original[i].item_text) not in kept_texts
+        ]
         need = min_per_facet - count
         take = candidates[:need]
         restore.extend(take)
@@ -1107,15 +1257,23 @@ def _droppable_position(
     original_index_of: list[int],
     min_per_facet: int,
     is_unidimensional: bool,
+    facet_mapping=None,
 ) -> int | None:
+    from backend.agents.pfa_pruning import _unmapped_positions
+
+    free = set() if is_unidimensional else (
+        set(_unmapped_positions(current, facet_mapping)) | {i for i, it in enumerate(current) if not it.facet_name}
+    )
     facet_counts: dict[str, int] = {}
     for it in current:
         key = facet_key(it.facet_name)
         facet_counts[key] = facet_counts.get(key, 0) + 1
-    by_score = sorted(range(len(current)), key=lambda i: scores.get(original_index_of[i], 0.0))
+    by_score = sorted(
+        range(len(current)),
+        key=lambda i: (i not in free, scores.get(original_index_of[i], 0.0)),
+    )
     for pos in by_score:
-        key = facet_key(current[pos].facet_name)
-        if is_unidimensional or facet_counts.get(key, 0) > min_per_facet:
+        if is_unidimensional or pos in free or facet_counts.get(facet_key(current[pos].facet_name), 0) > min_per_facet:
             return pos
     return None
 
@@ -1126,6 +1284,7 @@ def _fallback_trim_to_target(
     validation_results: list,
     min_per_facet: int = 1,
     is_unidimensional: bool = False,
+    facet_mapping=None,
 ) -> tuple[list, list[int]]:
     """Trim items to target count by validator weighted_score when PFA cannot.
 
@@ -1153,7 +1312,7 @@ def _fallback_trim_to_target(
 
     while len(current) > target:
         drop_pos = _droppable_position(
-            current, scores, original_index_of, min_per_facet, is_unidimensional
+            current, scores, original_index_of, min_per_facet, is_unidimensional, facet_mapping
         )
         if drop_pos is None:
             logger.warning(
@@ -1167,6 +1326,16 @@ def _fallback_trim_to_target(
         del original_index_of[drop_pos]
 
     return current, dropped
+
+
+def _results_at(validation_results, source_index: list[int]) -> list:
+    """Validation scores keyed by position in the subset whose original positions are ``source_index``."""
+    position_of = {orig: pos for pos, orig in enumerate(source_index)}
+    return [
+        SimpleNamespace(item_index=position_of[v.item_index], weighted_score=getattr(v, "weighted_score", 0.0))
+        for v in validation_results or []
+        if getattr(v, "item_index", None) in position_of
+    ]
 
 
 def _dedup_pool(
@@ -1286,9 +1455,10 @@ def pfa_pruning_node(state: GraphState) -> GraphState:
                 kept, extra_dropped = _fallback_trim_to_target(
                     kept,
                     target,
-                    state.get("validation_results") or [],
+                    _results_at(state.get("validation_results"), kept_index),
                     min_per_facet,
                     is_unidimensional,
+                    state.get("facet_mapping"),
                 )
                 # The trim reports positions in ``kept``; map them to ``items``.
                 dropped = dropped + [kept_index[i] for i in extra_dropped]
@@ -1308,9 +1478,10 @@ def pfa_pruning_node(state: GraphState) -> GraphState:
                 kept, dropped = _fallback_trim_to_target(
                     pool,
                     target,
-                    state.get("validation_results") or [],
+                    _results_at(state.get("validation_results"), pool_index),
                     min_per_facet,
                     is_unidimensional,
+                    state.get("facet_mapping"),
                 )
                 logger.warning(
                     "PFA_PRUNING_FALLBACK after exception: trimmed %d items by validation score",
@@ -1402,8 +1573,10 @@ def expert_revision_node(state: GraphState) -> GraphState:
             logger.info(
                 "EXPERT_REVISION applied edits=%d", len(resp.revision_plan.edits)
             )
+            revised = _keep_unrepeated(state.get("draft_items", []), list(resp.revised_items), "expert_revision")
+            token_update = _guard_items(revised, state, token_update)
             return {
-                "draft_items": resp.revised_items,
+                "draft_items": revised,
                 **token_update,
             }
         except Exception as e:
@@ -1458,32 +1631,17 @@ def finalize_node(state: GraphState) -> GraphState:
                 }
             )
 
-        from backend.pricing import blended_cost, cache_savings as _cache_savings
-
         opus_tokens = state.get("opus_tokens_used", 0)
-        sonnet_tokens = state.get("sonnet_tokens_used", 0)
-        openai_tokens = state.get("openai_tokens_used", 0)
-        chatgpt_tokens = state.get("chatgpt_tokens_used", 0)
-
-        opus_cost = blended_cost(opus_tokens, "claude_opus")
-        sonnet_cost = blended_cost(sonnet_tokens, "claude_sonnet")
-        chatgpt_cost = blended_cost(chatgpt_tokens, "gpt_4o")
-        openai_cost = blended_cost(openai_tokens, "gpt_4o_mini")
-
-        gpt52_reasoning = state.get("gpt52_reasoning_tokens", 0)
-        gpt52_output = state.get("gpt52_output_tokens", 0)
-        gpt52_reasoning_cost = blended_cost(gpt52_reasoning, "gpt_52")
-        gpt52_output_cost = blended_cost(gpt52_output, "gpt_52")
-
-        # Check budget cap
-        total_gpt52_cost = gpt52_reasoning_cost + gpt52_output_cost
-        budget_exceeded = total_gpt52_cost > settings.ANALYTICS_BUDGET_CAP
-
-        total_cost = opus_cost + sonnet_cost + chatgpt_cost + openai_cost + gpt52_reasoning_cost + gpt52_output_cost
+        costs = state.get("cost_usd") or {}
+        opus_cost = costs.get("opus", 0.0)
+        sonnet_cost = costs.get("sonnet", 0.0)
+        chatgpt_cost = costs.get("chatgpt", 0.0)
+        openai_cost = costs.get("openai", 0.0)
+        total_cost = opus_cost + sonnet_cost + chatgpt_cost + openai_cost
 
         cache_read = state.get("cache_read_tokens", 0)
         cache_creation = state.get("cache_creation_tokens", 0)
-        cache_savings = _cache_savings(cache_read)
+        cache_savings = costs.get("saved", 0.0)
         if cache_read > 0 or cache_creation > 0:
             logger.info(
                 "CACHE_METRICS cache_read_tokens=%d cache_creation_tokens=%d estimated_savings=$%.4f",
@@ -1524,9 +1682,6 @@ def finalize_node(state: GraphState) -> GraphState:
             total_cost=round(total_cost, 2) if total_cost > 0 else None,
             smart_validation_used=smart_val_enabled,
             validation_model_used=validation_model,
-            gpt52_reasoning_cost=round(gpt52_reasoning_cost, 4) if gpt52_reasoning_cost > 0 else None,
-            gpt52_output_cost=round(gpt52_output_cost, 4) if gpt52_output_cost > 0 else None,
-            analytics_budget_exceeded=budget_exceeded if total_gpt52_cost > 0 else None,
             cache_read_tokens=cache_read if cache_read > 0 else None,
             cache_savings_usd=round(cache_savings, 4) if cache_savings > 0 else None,
             force_accepted_below_threshold=bool(state.get("force_accepted_below_threshold")),
@@ -1619,6 +1774,81 @@ def finalize_node(state: GraphState) -> GraphState:
         if dedup_warnings:
             audit.warnings = list(audit.warnings or []) + dedup_warnings
 
+        # Derivative guard (final safety net): drop any item that still reproduces
+        # published instrument text after all revision passes. Runs last so the
+        # meta-editor cannot re-introduce near-copies after the early regeneration.
+        if settings.DERIVATIVE_GUARD_ENABLED and settings.APP_MODE != "mock":
+            try:
+                from backend.agents.derivative_guard import find_derivative_items, load_published_library
+                _lib = load_published_library()
+                if _lib:
+                    _flagged = find_derivative_items(deduped_items, _lib, settings.DERIVATIVE_GUARD_THRESHOLD)
+                    if _flagged:
+                        _drop_idx = {i for (i, *_rest) in _flagged}
+                        logger.warning(
+                            "FINALIZE_DERIVATIVE_GUARD dropping %d near-copy item(s): %s",
+                            len(_flagged),
+                            [(deduped_items[i].item_text, m, round(r, 3)) for (i, m, _inst, r) in _flagged],
+                        )
+                        deduped_items = [it for j, it in enumerate(deduped_items) if j not in _drop_idx]
+                        audit.warnings = list(audit.warnings or []) + [
+                            f"derivative_guard: dropped {len(_flagged)} item(s) that reproduced published instrument text"
+                        ]
+                        _floor = int(getattr(user_request, "min_items_per_facet", 3) or 3)
+                        _counts: dict = {}
+                        for _it in deduped_items:
+                            _key = facet_key(_it.facet_name)
+                            _counts[_key] = _counts.get(_key, 0) + 1
+                        _facets = [f.facet_name for f in getattr(state.get("facet_mapping"), "facets", None) or []]
+                        for _name in _facets if len(_facets) > 1 else []:
+                            _have = _counts.get(facet_key(_name), 0)
+                            if _have < _floor:
+                                _msg = f"facet '{_name}' has {_have} item(s) after the final copy check (floor {_floor})"
+                                logger.warning("FINALIZE_DERIVATIVE_FLOOR: %s", _msg)
+                                audit.warnings = list(audit.warnings or []) + [_msg]
+            except Exception as e:  # noqa: BLE001 — guard must never break finalization
+                logger.warning("FINALIZE_DERIVATIVE_GUARD failed: %s", e)
+
+        from backend.agents.item_writer import _is_multi_facet, facet_quota_for
+        _floor = int(getattr(user_request, "min_items_per_facet", 3) or 3)
+        _mapping = state.get("facet_mapping")
+        _multi = _mapping is not None and _is_multi_facet(_mapping)
+        _counts = facet_quota_for(deduped_items, _mapping) if _multi else {}
+        _warned = " ".join(audit.warnings or [])
+        _short = [
+            f"facet '{n}' has {_counts.get(n, 0)} item(s) in the final set (floor {_floor})"
+            for n in ([f.facet_name for f in _mapping.facets] if _multi else [])
+            if _counts.get(n, 0) < _floor and f"facet '{n}' has" not in _warned
+        ]
+        if len(deduped_items) < user_request.item_count:
+            _short.append(f"final set has {len(deduped_items)} item(s) for {user_request.item_count} requested")
+        for _msg in _short:
+            logger.warning("FINALIZE_SHORT_SCALE: %s", _msg)
+        audit.warnings = list(audit.warnings or []) + _short
+
+        if pfa_result_for_output is not None and (
+            [ld.item_text for ld in pfa_result_for_output.loadings] != [it.item_text for it in deduped_items]
+        ):
+            try:
+                if _remaining_seconds(state) < 30:
+                    raise TimeoutError(f"{_remaining_seconds(state):.0f}s left")
+                from backend.agents.pfa_estimator import run_pfa
+                pfa_result_for_output = run_pfa(
+                    deduped_items,
+                    facet_mapping=state.get("facet_mapping"),
+                    items_dropped=state.get("pfa_dropped_indices", []),
+                )
+                logger.warning(
+                    "FINALIZE_PFA_RESCORE final items=%d recovery=%s",
+                    len(deduped_items), pfa_result_for_output.factor_recovery_rate,
+                )
+            except Exception as e:  # noqa: BLE001
+                logger.warning("FINALIZE_PFA_RESCORE failed: %s", e)
+                pfa_result_for_output = None
+                audit.warnings = list(audit.warnings or []) + [
+                    f"pfa: recovery not re-scored on the final items ({e}), so no recovery is reported"
+                ]
+
         out = FinalOutput(
             final_items=deduped_items,
             audit=audit,
@@ -1635,7 +1865,7 @@ def finalize_node(state: GraphState) -> GraphState:
         # Phase 10: Extract GPT-5.2 analytics toggle
         gpt52_enabled = user_request.use_gpt52_analytics if user_request and hasattr(user_request, "use_gpt52_analytics") else False
 
-        return {"final_output": out, "gpt52_analytics_enabled": gpt52_enabled}
+        return {"final_output": out, "pfa_pruning_result": pfa_result_for_output, "gpt52_analytics_enabled": gpt52_enabled}
 
 
 async def correlation_node(state: GraphState) -> GraphState:
@@ -2327,16 +2557,6 @@ async def analytics_dispatch_node(state: GraphState) -> GraphState:
                     updated.cross_construct_analysis = cross_result["final_output"].cross_construct_analysis
             except Exception as e:
                 logger.error(f"Cross-construct analysis failed: {e}")
-
-        # Budget check
-        if gpt52_enabled:
-            gpt52_reasoning = state.get("gpt52_reasoning_tokens", 0)
-            gpt52_output = state.get("gpt52_output_tokens", 0)
-            gpt52_cost = (gpt52_reasoning + gpt52_output) / 1_000_000 * 14.0
-            if gpt52_cost > settings.ANALYTICS_BUDGET_CAP:
-                logger.warning(
-                    f"ANALYTICS_BUDGET_EXCEEDED cost=${gpt52_cost:.4f} cap=${settings.ANALYTICS_BUDGET_CAP:.2f}"
-                )
 
         return {"final_output": updated}
 

@@ -36,7 +36,7 @@ describe('InstrumentSetupForm - Basic Form Functionality', () => {
     expect(screen.getByLabelText(/Construct definition/i)).toBeDefined();
     expect(screen.getByLabelText(/Target population/i)).toBeDefined();
     expect(screen.getByLabelText(/Response scale/i)).toBeDefined();
-    expect(screen.getByLabelText(/Item count/i)).toBeDefined();
+    expect(screen.getByLabelText(/Items per facet/i)).toBeDefined();
   });
 
   it('form validates required fields on submission', async () => {

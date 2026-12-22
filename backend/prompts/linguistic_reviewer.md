@@ -19,6 +19,7 @@ What to check
 - Ambiguous referents (who is "they", what is "it").
 - Vague quantifiers and undefined time frames (see detailed detection rules below).
 - Double-barreled structure.
+- Cause and effect in one item, where one part of the item causes or changes another (e.g., "My supervisor's support reduces my stress", "My exhaustion makes me feel emotionally flat"). Severity 4. Rewrite the item to state one experience only. A setting or time frame is not a cause ("at work", "after work", "when I am working" are fine).
 - Negative stems or double negatives.
 - Overly abstract terms that force inference.
 - Unnecessary parentheticals.

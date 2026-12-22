@@ -18,3 +18,28 @@ def test_issue_field_accepts_long_text():
     """Regression: the 210-char cap crashed the content reviewer (string_too_long)."""
     c = ReviewComment(type="content", issue="x" * 400, severity=3)
     assert len(c.issue) == 400
+
+
+def test_severity_coerces_float():
+    """Regression: a float severity (3.5) crashed LinguisticReviewResponse validation."""
+    c = ReviewComment(type="linguistic", issue="ambiguous wording", severity=3.5)
+    assert c.severity == 4
+
+
+def test_severity_coerces_word():
+    """Regression: word severities map to their 1-5 value."""
+    assert ReviewComment(type="bias", issue="xxx", severity="blocking").severity == 5
+    assert ReviewComment(type="bias", issue="xxx", severity="nitpick").severity == 1
+    assert ReviewComment(type="bias", issue="xxx", severity="needs revision").severity == 3
+
+
+def test_severity_missing_defaults_to_3():
+    """Regression: omitted severity defaults to 'needs revision'."""
+    c = ReviewComment(type="content", issue="xxx", severity=None)
+    assert c.severity == 3
+
+
+def test_severity_clamps_out_of_range():
+    """Out-of-range ints clamp to [1,5] instead of failing."""
+    assert ReviewComment(type="content", issue="xxx", severity=7).severity == 5
+    assert ReviewComment(type="content", issue="xxx", severity=-2).severity == 1

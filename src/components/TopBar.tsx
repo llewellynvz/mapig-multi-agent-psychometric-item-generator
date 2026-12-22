@@ -5,12 +5,14 @@ import { useTheme } from "next-themes";
 import { Activity, Moon, Sparkles, Sun } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { SetupDialog } from "@/components/SetupDialog";
 import { useHealth } from "@/hooks/useHealth";
 import { cn } from "@/lib/utils";
 
 export function TopBar() {
   const { theme, setTheme } = useTheme();
-  const { status } = useHealth();
+  const { status, data } = useHealth();
+  const modeLabel = status === "error" ? "Offline" : !data ? "Checking mode" : data.local_model ? "Local models (free)" : data.mode === "mock" ? "Sample output" : "Paid APIs";
   const [mounted, setMounted] = useState(false);
 
   // Avoid hydration mismatch by only rendering theme-dependent content after mount
@@ -41,7 +43,7 @@ export function TopBar() {
             className="hidden items-center gap-1 border-white/25 bg-white/10 font-normal text-white sm:inline-flex"
           >
             <Activity className="h-3.5 w-3.5" />
-            Local API
+            {modeLabel}
           </Badge>
           <span
             className={cn(
@@ -65,6 +67,7 @@ export function TopBar() {
                   : "Checking connection"
             }
           />
+          <SetupDialog />
           <Button
             variant="ghost"
             size="icon"

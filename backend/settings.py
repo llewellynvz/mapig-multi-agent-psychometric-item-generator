@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import logging
 from typing import Literal, Optional
+from urllib.parse import urlsplit
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 STANDARD_ITEM_CONSTRAINTS = [
@@ -27,7 +29,7 @@ class Settings(BaseSettings):
 
     # OpenAI (used only in APP_MODE=openai)
     OPENAI_API_KEY: Optional[str] = Field(default=None)
-    OPENAI_MODEL: str = "gpt-4o"  # Default GPT-4o for general use
+    OPENAI_MODEL: str = "gpt-5.2"
     CHATGPT_CRITIC_MODEL: str = "gpt-5.2"  # GPT-5.2 for critic agents when toggle enabled
     OPENAI_BASE_URL: Optional[str] = Field(default=None)
 
@@ -66,9 +68,22 @@ class Settings(BaseSettings):
     # When set, Claude routes through this OpenAI-compatible endpoint (e.g. OpenRouter)
     CLAUDE_BASE_URL: Optional[str] = Field(default=None)
     VALIDATOR_MODEL: str = "claude-opus-4-6"  # Highest accuracy for validation
+    CLAUDE_MAIN_MODEL: str = "claude-sonnet-4-6"
+    AUX_OPENAI_MODEL: str = "gpt-5.4-mini"
+    ITEM_WRITER_BASE_URL: Optional[str] = None
+    ITEM_WRITER_MODEL: Optional[str] = None
+    ITEM_WRITER_API_KEY: str = "local"
+    LOCAL_LLM_BASE_URL: Optional[str] = None
+    LOCAL_LLM_MODEL: str = "gemma4-e2b-mapig"
+    LOCAL_EMBEDDING_MODEL: str = "embeddinggemma"
+    LOCAL_LLM_TIMEOUT: int = 900
+    LOCAL_LLM_REASONING_EFFORT: Optional[str] = None
+    PIPELINE_TIME_BUDGET_SECS: int = 1800
+    OPENAI_TEMPERATURE: Optional[float] = 0.2  # None leaves the model's default, which models that accept only their default temperature need
 
     # Web search (optional)
-    SEARCH_PROVIDER: str = "perplexity"  # local | perplexity | hybrid
+    SEARCH_PROVIDER: str = "perplexity"  # local | perplexity | hybrid | openalex
+    OPENALEX_API_KEY: Optional[str] = None
     PERPLEXITY_API_KEY: Optional[str] = None
     PERPLEXITY_BASE_URL: str = "https://api.perplexity.ai/v2"
     PERPLEXITY_MODEL: str = "sonar-pro"
@@ -117,9 +132,6 @@ class Settings(BaseSettings):
     PUBLISHER_BLOCKLIST: str = "pearson.com,parinc.com,mhs.com,wpspublish.com,hogrefe.com,proedinc.com,mindgarden.com"
     PLAGIARISM_SIMILARITY_THRESHOLD: float = 0.75
 
-    # Phase 10: GPT-5.2 analytics budget cap
-    ANALYTICS_BUDGET_CAP: float = 2.00  # Maximum USD per analytics run (correlation + comparison + cross-construct)
-
     # Phase 14: Pseudo-Factor Analysis (Varrasi et al., 2026)
     PFA_ENABLED: bool = True
     # Single embedding model for ALL similarity surfaces (correlation panel,
@@ -148,6 +160,15 @@ class Settings(BaseSettings):
     # The meta-editor only catches exact-string duplicates.
     DEDUP_ENABLED: bool = True
     DEDUP_THRESHOLD: float = 0.85  # Cosine similarity at/above which two items are duplicates
+
+    # Derivative guard: detect items that reproduce published instrument text
+    # verbatim/near-verbatim and regenerate them. Fix for the "verbatim/near-
+    # verbatim reproduction" finding (e.g. SWLS "conditions of my life are
+    # excellent" verbatim, UWES "My job inspires me" -> "My work inspires me").
+    DERIVATIVE_GUARD_ENABLED: bool = True
+    DERIVATIVE_GUARD_THRESHOLD: float = 0.80  # Normalized lexical similarity at/above which an item is a near-copy
+    DERIVATIVE_GUARD_MAX_RETRIES: int = 2
+    PUBLISHED_LIBRARY_KEY: Optional[str] = None
 
     # Phase 15: Expert Panel
     EXPERT_PANEL_ENABLED: bool = True
@@ -206,6 +227,8 @@ class Settings(BaseSettings):
         'CLAUDE_API_KEY',
         'MAPIG_API_KEY',
         'VALIDATOR_MODEL',
+        'CLAUDE_MAIN_MODEL',
+        'AUX_OPENAI_MODEL',
         'SEARCH_PROVIDER',
         'PERPLEXITY_API_KEY',
         'PERPLEXITY_BASE_URL',
@@ -227,6 +250,31 @@ class Settings(BaseSettings):
         if isinstance(v, str):
             return v.strip()
         return v
+
+    @model_validator(mode="after")
+    def keep_local_mode_local(self):
+        """In local mode, override any setting that would call a paid service or return mock output."""
+        if not self.LOCAL_LLM_BASE_URL:
+            return self
+        forced = {"APP_MODE": "claude", "AZURE_TEST_OVERRIDE": False, "SEARCH_PROVIDER": "openalex",
+                  "CLAUDE_API_KEY": "local", "OPENAI_API_KEY": "local", "ITEM_WRITER_API_KEY": "local",
+                  "AZURE_OPENAI_API_KEY": "", "PERPLEXITY_API_KEY": ""}
+        forced.update(dict.fromkeys(("CLAUDE_BASE_URL", "ITEM_WRITER_BASE_URL", "OPENAI_BASE_URL", "AZURE_OPENAI_ENDPOINT",
+                                     "AZURE_TENANT_ID", "AZURE_CLIENT_ID", "AZURE_CLIENT_CERT_PATH",
+                                     "AZURE_CLIENT_CERT_PASSWORD", "AZURE_EMBEDDING_DEPLOYMENT")))
+        if self.LOCAL_EMBEDDING_MODEL.split(":")[0] == "embeddinggemma" and "DEDUP_THRESHOLD" not in self.model_fields_set:
+            forced["DEDUP_THRESHOLD"] = 0.913
+        if "PIPELINE_TIME_BUDGET_SECS" not in self.model_fields_set:
+            forced["PIPELINE_TIME_BUDGET_SECS"] = 14400
+        changed = sorted(name for name, value in forced.items() if getattr(self, name) != value)
+        for name, value in forced.items():
+            setattr(self, name, value)
+        log = logging.getLogger(__name__)
+        host = urlsplit(self.LOCAL_LLM_BASE_URL).hostname
+        log.warning("Local mode: models at %s, search on OpenAlex, settings changed: %s", host, ", ".join(changed) or "none")
+        if host not in ("localhost", "127.0.0.1", "::1"):
+            log.warning("Local mode: %s is not this computer, so prompts and items leave this machine", host)
+        return self
 
 
 settings = Settings()

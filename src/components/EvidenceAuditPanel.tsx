@@ -253,33 +253,23 @@ export function EvidenceAuditPanel({ audit }: EvidenceAuditPanelProps) {
                   <span className="font-mono">${audit.sonnet_cost.toFixed(2)}</span>
                 </div>
               )}
+              {audit.chatgpt_cost != null && audit.chatgpt_cost > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">OpenAI other models:</span>
+                  <span className="font-mono">${audit.chatgpt_cost.toFixed(2)}</span>
+                </div>
+              )}
               {audit.openai_cost != null && audit.openai_cost > 0 && (
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground">OpenAI:</span>
+                  <span className="text-muted-foreground">OpenAI mini models:</span>
                   <span className="font-mono">${audit.openai_cost.toFixed(2)}</span>
-                </div>
-              )}
-              {audit.gpt52_reasoning_cost != null && audit.gpt52_reasoning_cost > 0 && (
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">GPT-5.2 Reasoning:</span>
-                  <span className="font-mono">${audit.gpt52_reasoning_cost.toFixed(2)}</span>
-                </div>
-              )}
-              {audit.gpt52_output_cost != null && audit.gpt52_output_cost > 0 && (
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">GPT-5.2 Output:</span>
-                  <span className="font-mono">${audit.gpt52_output_cost.toFixed(2)}</span>
-                </div>
-              )}
-              {audit.analytics_budget_exceeded && (
-                <div className="flex items-center gap-2 text-yellow-500 text-xs mt-1">
-                  <span>Analytics partially complete -- budget cap reached</span>
                 </div>
               )}
               <div className="flex justify-between font-semibold pt-2 border-t border-border/40">
                 <span>Total:</span>
                 <span className="font-mono">${audit.total_cost.toFixed(2)}</span>
               </div>
+              <p className="text-xs text-muted-foreground">Writing, review and check calls only.</p>
             </div>
           </InsetPanel>
         )}

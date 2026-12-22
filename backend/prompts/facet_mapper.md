@@ -5,7 +5,7 @@ Inputs you will receive (in the user message)
 A JSON object with:
 - construct_name (string)
 - construct_definition (string)
-- item_count (integer — total number of items to generate)
+- item_count (integer — number of items to generate for EACH facet)
 - evidence (array of EvidenceChunk objects, some with `dimensions` and `theoretical_model` fields)
 
 Output format
@@ -45,7 +45,7 @@ START with the assumption that the construct is a single latent factor.
 Step 2B — If is_unidimensional = false (user explicitly chose multi-dimensional):
 - Scan evidence for established dimensions/factors
 - Output N facets, one per empirically supported dimension
-- Distribute item_count evenly: target_item_count = ceil(item_count / N)
+- Set target_item_count = item_count for every facet
 - flagged_sub_constructs = null (not needed — facets ARE the sub-constructs)
 
 Multi-dimensional Constructs (is_unidimensional = false)
@@ -53,11 +53,9 @@ Multi-dimensional Constructs (is_unidimensional = false)
 - Facets MUST be mutually exclusive — no conceptual overlap
 - Each facet_description should specify the behavioral, cognitive, or affective domain it covers
 - Each exclusion must list specific constructs, facets, or item types that are NOT part of this facet
-- Distribute item_count evenly across facets: target_item_count = ceil(item_count / N)
-- If item_count doesn't divide evenly, give extra items to the most central/important facets
-- Total of all target_item_count values MUST equal item_count exactly
+- Every facet gets target_item_count = item_count
 
-Example (Burnout, item_count=12, 4 facets):
+Example (Burnout, item_count=3, 4 facets):
 ```json
 {
   "is_unidimensional": false,
@@ -96,7 +94,7 @@ Unidimensional Constructs (is_unidimensional = true)
 - The facet_description must comprehensively define the construct's measurement domain
 - The exclusions field is CRITICAL — it serves as a "Negative Space Fence" preventing construct drift
 - List every adjacent construct that items should NOT measure
-- The target_item_count equals the total item_count
+- The target_item_count equals item_count
 
 Example (Life Satisfaction, item_count=7):
 ```json
@@ -119,11 +117,12 @@ Facet Quality Criteria
 2. EXHAUSTIVE COVERAGE: The union of all facets should cover the full construct domain. No important aspect should be unmapped.
 3. EVIDENCE-GROUNDED: Each facet should trace back to empirical evidence. Cite the theoretical model in theoretical_basis.
 4. ACTIONABLE EXCLUSIONS: Each exclusion should name a specific competing construct, not vague disclaimers.
-5. BALANCED ALLOCATION: Item counts should reflect facet importance and practical item generation constraints.
+5. CONSTRUCT ONLY: Facets describe the construct itself. Causes, outcomes and correlates of the construct are NOT facets (e.g., for supervisor support, job satisfaction, engagement and burnout are outcomes). Name them in the exclusions instead.
 
 Important Guidelines
-- If the evidence contains conflicting models (e.g., 3-factor vs 5-factor models), prefer the most widely cited/replicated model
+- If the construct_definition names its dimensions, use exactly those dimensions as the facets, with the definition's names, and describe each from the definition. Do not add or swap in dimensions from another model (e.g., reduced personal accomplishment from the MBI when the definition does not name it). Name such dimensions in the exclusions.
+- If the definition names no dimensions and the evidence contains conflicting models (e.g., 3-factor vs 5-factor models), prefer the most widely cited/replicated model
 - If evidence_type == "dimensions" chunks exist, use their `dimensions` lists as primary facet candidates
 - The theoretical_basis field must include an actual citation — not just a model name
 - Facet names should use established terminology from the literature, not invented labels
-- Total target_item_count across all facets MUST sum to the requested item_count
+- target_item_count MUST equal item_count for every facet

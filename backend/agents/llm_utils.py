@@ -4,6 +4,7 @@ import time
 import warnings
 import json
 import logging
+import math
 import re
 from typing import Callable, Dict, List, Optional, Tuple, Type, TypeVar
 
@@ -21,11 +22,31 @@ class TokenUsage(BaseModel):
     """Token usage information from LLM response."""
     input_tokens: int = 0
     output_tokens: int = 0
-    reasoning_tokens: int = 0  # Phase 7: GPT-5.2 reasoning token tracking
+    reasoning_tokens: int = 0
     total_tokens: int = 0
     model_name: str = ""
-    cache_creation_input_tokens: int = 0  # Anthropic: tokens written to cache
-    cache_read_input_tokens: int = 0  # Anthropic: tokens read from cache (90% discount)
+    cache_creation_input_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    cost_usd: Optional[float] = None
+
+
+def add_usage(a: TokenUsage, b: TokenUsage) -> TokenUsage:
+    if not b.total_tokens:
+        return a
+    if not a.total_tokens:
+        return b.model_copy(update={"model_name": a.model_name or b.model_name})
+    both_costed = a.cost_usd is not None and b.cost_usd is not None
+    return a.model_copy(
+        update={
+            "input_tokens": a.input_tokens + b.input_tokens,
+            "output_tokens": a.output_tokens + b.output_tokens,
+            "reasoning_tokens": a.reasoning_tokens + b.reasoning_tokens,
+            "total_tokens": a.total_tokens + b.total_tokens,
+            "cache_creation_input_tokens": a.cache_creation_input_tokens + b.cache_creation_input_tokens,
+            "cache_read_input_tokens": a.cache_read_input_tokens + b.cache_read_input_tokens,
+            "cost_usd": a.cost_usd + b.cost_usd if both_costed else None,
+        }
+    )
 
 
 def _extract_token_usage(response_message, model_name: str = "") -> TokenUsage:
@@ -58,7 +79,10 @@ def _extract_token_usage(response_message, model_name: str = "") -> TokenUsage:
         # Claude format
         if "usage" in metadata:
             claude_usage = metadata["usage"]
-            usage.input_tokens = claude_usage.get("input_tokens", 0)
+            usage.input_tokens = sum(
+                claude_usage.get(key) or 0
+                for key in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+            )
             usage.output_tokens = claude_usage.get("output_tokens", 0)
             usage.total_tokens = usage.input_tokens + usage.output_tokens
         # OpenAI format
@@ -82,8 +106,12 @@ def _extract_token_usage(response_message, model_name: str = "") -> TokenUsage:
             details = openai_usage.get("prompt_tokens_details") or {}
             if isinstance(details, dict):
                 usage.cache_read_input_tokens = details.get("cached_tokens", 0) or 0
+                usage.cache_creation_input_tokens = details.get("cache_write_tokens", 0) or 0
             elif hasattr(details, "cached_tokens"):
                 usage.cache_read_input_tokens = getattr(details, "cached_tokens", 0) or 0
+            cost = openai_usage.get("cost")
+            if isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(cost) and cost >= 0:
+                usage.cost_usd = float(cost)
 
     return usage
 
@@ -95,7 +123,7 @@ def truncate_review_comment_fields(data: dict) -> dict:
     for comment in data.get("comments", []) or []:
         if isinstance(comment, dict):
             if isinstance(comment.get("issue"), str):
-                comment["issue"] = comment["issue"][:210]
+                comment["issue"] = comment["issue"][:500]  # match ReviewComment.issue max_length (was 210 pre-fix)
             if isinstance(comment.get("suggested_edit"), str):
                 comment["suggested_edit"] = comment["suggested_edit"][:300]
     return data
@@ -249,6 +277,7 @@ def invoke_structured_with_usage(
             f" error_type={error_type}" if error_type else "",
         )
 
+    usage = TokenUsage(model_name=model_name)
     # Primary path: provider/tool-based structured output
     fallback_reason: Optional[Exception] = None
     _t0 = time.perf_counter()
@@ -333,7 +362,7 @@ def invoke_structured_with_usage(
     _t0_fb = time.perf_counter()
     ai_msg = llm.invoke(messages)
     _elapsed_fb = time.perf_counter() - _t0_fb
-    usage = _extract_token_usage(ai_msg, model_name)
+    usage = add_usage(usage, _extract_token_usage(ai_msg, model_name))
     _emit_llm_call_log(
         _elapsed_fb, usage, status="fallback", error_type=type(e).__name__,
     )

@@ -14,7 +14,7 @@ type RouteContext = { params: Promise<{ path?: string[] }> };
 
 // Request headers forwarded to the backend (everything else is dropped, including
 // any client-supplied X-API-Key).
-const FORWARDED_REQUEST_HEADERS = ["content-type", "accept", "x-thread-id"];
+const FORWARDED_REQUEST_HEADERS = ["content-type", "accept", "origin", "x-thread-id"];
 
 // Response headers passed back to the browser.
 const FORWARDED_RESPONSE_HEADERS = ["content-type", "cache-control", "retry-after", "x-thread-id"];

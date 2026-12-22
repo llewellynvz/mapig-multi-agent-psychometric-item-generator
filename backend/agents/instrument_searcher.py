@@ -109,6 +109,9 @@ def _search_perplexity_instrument(
     Returns:
         ComparisonInstrument if found and not blocked, None otherwise
     """
+    if settings.SEARCH_PROVIDER in ("local", "openalex") or settings.LOCAL_LLM_BASE_URL:
+        log.info("INSTRUMENT_SEARCH skipped (SEARCH_PROVIDER=%s — using defaults)", settings.SEARCH_PROVIDER)
+        return None
     if not settings.PERPLEXITY_API_KEY:
         log.warning("PERPLEXITY_INSTRUMENT_SEARCH skipped (no API key)")
         return None
@@ -233,7 +236,7 @@ def _fetch_instrument_items(instrument: ComparisonInstrument) -> ComparisonInstr
     Returns:
         Updated ComparisonInstrument (with items if found, unchanged otherwise)
     """
-    if not settings.PERPLEXITY_API_KEY:
+    if not settings.PERPLEXITY_API_KEY or settings.LOCAL_LLM_BASE_URL:
         return instrument
 
     query = (

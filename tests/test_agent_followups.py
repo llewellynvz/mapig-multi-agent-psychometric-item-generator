@@ -292,6 +292,7 @@ def test_evidence_key_collapses_whitespace_and_case_duplicates():
 
 
 def test_embeddings_unavailable_raised_before_client_construction(monkeypatch):
+    monkeypatch.setattr(settings, "APP_MODE", "openai")
     monkeypatch.setattr(settings, "OPENAI_API_KEY", None)
     monkeypatch.setattr(settings, "AZURE_TEST_OVERRIDE", False)
 

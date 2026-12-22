@@ -19,6 +19,7 @@ import logging
 import time as _time
 from typing import List, Optional, Tuple
 
+from backend.agents.item_writer import _is_multi_facet
 from backend.agents.pfa_estimator import run_pfa
 from backend.agents.facet_utils import facet_key
 from backend.schemas import DraftItem, FacetMapperResponse, PFAResult
@@ -33,6 +34,13 @@ def _facet_counts(items: List[DraftItem]) -> dict[str, int]:
         key = facet_key(it.facet_name)
         counts[key] = counts.get(key, 0) + 1
     return counts
+
+
+def _unmapped_positions(items: List[DraftItem], facet_mapping: Optional[FacetMapperResponse]) -> List[int]:
+    if not _is_multi_facet(facet_mapping):
+        return []
+    names = {facet_key(f.facet_name) for f in facet_mapping.facets}
+    return [i for i, it in enumerate(items) if facet_key(it.facet_name) not in names]
 
 
 def _uva_redundancy_scores(items: List[DraftItem]) -> dict[int, float]:
@@ -121,6 +129,14 @@ def prune_items(
     original_index_of: List[int] = list(range(len(items)))
     dropped_original_indices: List[int] = []
     redundancy_of: dict[int, float] = _uva_redundancy_scores(items)
+
+    unmapped = _unmapped_positions(current, facet_mapping)[: len(current) - target_count]
+    for pos in reversed(unmapped):
+        dropped_original_indices.append(original_index_of[pos])
+        del current[pos]
+        del original_index_of[pos]
+    if unmapped:
+        logger.warning("PFA_PRUNING_UNMAPPED dropped %d item(s) with no mapped facet before pruning", len(unmapped))
 
     for iteration in range(max_iters):
         if len(current) <= target_count:

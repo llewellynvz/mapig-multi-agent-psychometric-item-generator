@@ -19,7 +19,7 @@ from typing import List, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field, conint
 
-from backend.agents.llm_utils import TokenUsage, invoke_structured_with_usage
+from backend.agents.llm_utils import TokenUsage, add_usage, invoke_structured_with_usage
 from backend.agents.prompt_loader import load_prompt
 from backend.schemas import (
     DraftItem,
@@ -245,13 +245,11 @@ def validate_with_personas(
         n_personas, len(items),
     )
 
-    total_usage = TokenUsage(model_name="persona_validator")
+    total_usage = TokenUsage()
 
     # 1. Generate personas
     personas, gen_usage = _generate_personas_via_llm(request, n_personas)
-    total_usage.input_tokens += gen_usage.input_tokens
-    total_usage.output_tokens += gen_usage.output_tokens
-    total_usage.total_tokens += gen_usage.total_tokens
+    total_usage = add_usage(total_usage, gen_usage)
 
     # 2. Rate items per persona, in parallel
     all_ratings: List[PersonaRating] = []
@@ -282,9 +280,7 @@ def validate_with_personas(
         for fut in concurrent.futures.as_completed(futures):
             try:
                 resp, usage = fut.result()
-                total_usage.input_tokens += usage.input_tokens
-                total_usage.output_tokens += usage.output_tokens
-                total_usage.total_tokens += usage.total_tokens
+                total_usage = add_usage(total_usage, usage)
                 # Apply defensive truncation BEFORE constructing PersonaRating —
                 # the schema cap is 1500 but we truncate to settings cap (default 1500)
                 safe_label = _safe_persona_label(resp.persona_label)

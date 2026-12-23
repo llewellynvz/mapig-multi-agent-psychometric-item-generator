@@ -68,6 +68,7 @@ async def run_one(graph, c, run_idx):
 async def main():
     if OUT.exists():
         sys.exit(f"{OUT} holds saved results. Move it away before a new run.")
+    OUT.parent.mkdir(exist_ok=True)
     checkpointer = create_checkpointer()
     graph = build_graph(checkpointer=checkpointer)
     for i in range(1, N_RUNS + 1):

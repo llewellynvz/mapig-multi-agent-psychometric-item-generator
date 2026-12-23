@@ -8,7 +8,7 @@ certs/
 
 # Private files kept on this machine only (never commit)
 data/published_item_library.json
-key.csv
+key*.csv*
 email_to_vanzyl.md
 payload.json
 test_payload.json

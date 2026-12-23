@@ -172,7 +172,7 @@ All benchmark artifacts live in `research/replication_benchmark/` in the repo:
 | `results/gen_results_AFTER_baddef.jsonl` | Archived "after fixes, bad definition" run (superseded) |
 | `results/gen_results_BEFORE_fixes.jsonl` | Pre-fix baseline (superseded, diagnostic only) |
 
-The authoritative final result is `gen_results.jsonl` (all 4 constructs, code fixes + corrected definitions, recovery 1.0). The burnout entries in `gen_results_AFTER_baddef.jsonl` (0.667) and `gen_results_BEFORE_fixes.jsonl` (0.0) are confounded by the pre-correction definition and retained for diagnostic provenance only — not as results.
+The authoritative final result is `results/gen_results.jsonl` (all 4 constructs, code fixes + corrected definitions, recovery 1.0). The burnout entries in `results/gen_results_AFTER_baddef.jsonl` (0.667) and `results/gen_results_BEFORE_fixes.jsonl` (0.0) are confounded by the pre-correction definition and retained for diagnostic provenance only — not as results.
 
 Run with `venv/bin/python research/replication_benchmark/<script>.py` (venv at repo root; dependencies installed per the fixed `requirements.txt`).
 

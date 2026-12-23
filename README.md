@@ -259,7 +259,7 @@ The critic option (`use_chatgpt_critics`) is on by default in the web form and o
 
 | Folder | Content | Status |
 |---|---|---|
-| [`research/replication_benchmark/`](./research/replication_benchmark/FINDINGS.md) | Replication benchmark on the published items of the SWLS, Grit-S, UWES-9 and Copenhagen Burnout Inventory, with scripts, saved outputs and a report | The results date from 28 September 2026 and an earlier revision. The generation scripts stop while saved results exist |
+| [`research/replication_benchmark/`](./research/replication_benchmark/FINDINGS.md) | Replication benchmark on the published items of the SWLS, Grit-S, UWES-9 and Copenhagen Burnout Inventory, with scripts, saved outputs and a report | The results date from 28 September 2026 and an earlier revision. The three scripts that save results stop while those results exist |
 | [`research/expert_rating/`](./research/expert_rating/PROTOCOL.md) | Protocol, rubric and pilot forms for blinded expert ratings of generated and published items | Ratings are not included |
 | [`data/benchmarks/`](./data/benchmarks/README.md) | Five items from each of five published scales. The evaluation page at `/evaluation` uses them | The improvement figures on that page compare with a fixed reference and not with a measured run |
 

@@ -187,7 +187,7 @@ def _check_local_models() -> list:
         if _is_remote(shown[name]):
             raise RuntimeError(f"Local mode: '{model}' runs on a remote Ollama host, not on this computer.")
         if model == settings.LOCAL_LLM_MODEL and _context_length(shown[name]) < _LOCAL_CONTEXT:
-            logger.warning("Local mode: '%s' has no num_ctx %d setting, so Ollama may cut long prompts short. See ollama/Modelfile.",
+            logger.warning("Local mode: '%s' has no num_ctx %d setting, so Ollama may cut long prompts short. See scripts/Modelfile.",
                            model, _LOCAL_CONTEXT)
     in_use, embedder = (m.removesuffix(":latest") for m in (settings.LOCAL_LLM_MODEL, settings.LOCAL_EMBEDDING_MODEL))
     listed = []

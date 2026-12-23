@@ -23,7 +23,7 @@ MAPIG needs four inputs.
 | Target population | `Full-time employees in hybrid work` |
 | Response scale | `5-point Likert: Strongly disagree to Strongly agree` |
 
-The agents write items for the definition and not for the name. In the [replication benchmark](./tier2_benchmark/FINDINGS.md) an incomplete definition of burnout produced items that crossed facets, so name the facets and the boundaries in the definition.
+The agents write items for the definition and not for the name. In the [replication benchmark](./research/replication_benchmark/FINDINGS.md) an incomplete definition of burnout produced items that crossed facets, so name the facets and the boundaries in the definition.
 
 A finished run returns these results.
 
@@ -67,7 +67,7 @@ Open `http://localhost:3000`, fill in the four inputs and start a run. The API d
 
 On Windows, create the environment with `python -m venv venv` and use `venv\Scripts\python` in place of `venv/bin/python`. In PowerShell, run `$env:APP_MODE = "mock"` and `$env:SEARCH_PROVIDER = "local"` before you start `run_dev.py`. Open a new terminal before you switch to another mode. Values set in the terminal win over the `.env` file.
 
-[AGENT-READ.md](./AGENT-READ.md) holds the same steps in a form that a coding assistant can follow.
+[AGENT-READ.md](./docs/AGENT-READ.md) holds the same steps in a form that a coding assistant can follow.
 
 ### Choose how to run MAPIG
 
@@ -87,7 +87,7 @@ In paid mode your construct text and items go to the model and search providers.
    ```bash
    ollama pull gemma4:e2b
    ollama pull embeddinggemma
-   ollama create gemma4-e2b-mapig -f ollama/Modelfile
+   ollama create gemma4-e2b-mapig -f scripts/Modelfile
    ```
 
    The Modelfile sets a context window of 32,768 tokens. Without it, Ollama can cut long prompts short without an error.
@@ -259,8 +259,8 @@ The critic option (`use_chatgpt_critics`) is on by default in the web form and o
 
 | Folder | Content | Status |
 |---|---|---|
-| [`tier2_benchmark/`](./tier2_benchmark/FINDINGS.md) | Replication benchmark on the published items of the SWLS, Grit-S, UWES-9 and Copenhagen Burnout Inventory, with scripts, saved outputs and a report | The results date from 28 September 2026 and an earlier revision. The scripts hold fixed paths that you must change before you run them |
-| [`tier3/`](./tier3/PROTOCOL.md) | Protocol, rubric and pilot forms for blinded expert ratings of generated and published items | Ratings are not included |
+| [`research/replication_benchmark/`](./research/replication_benchmark/FINDINGS.md) | Replication benchmark on the published items of the SWLS, Grit-S, UWES-9 and Copenhagen Burnout Inventory, with scripts, saved outputs and a report | The results date from 28 September 2026 and an earlier revision. The three scripts that save results stop while those results exist |
+| [`research/expert_rating/`](./research/expert_rating/PROTOCOL.md) | Protocol, rubric and pilot forms for blinded expert ratings of generated and published items | Ratings are not included |
 | [`data/benchmarks/`](./data/benchmarks/README.md) | Five items from each of five published scales. The evaluation page at `/evaluation` uses them | The improvement figures on that page compare with a fixed reference and not with a measured run |
 
 ## Reference
@@ -371,7 +371,7 @@ npx vitest run
 npm run build
 ```
 
-The same checks run on GitHub for every pull request. The browser tests behind the `e2e` script are not part of the public repository.
+The same checks run on GitHub for every pull request.
 
 | Log line | Content |
 |---|---|
@@ -388,25 +388,27 @@ The same checks run on GitHub for every pull request. The browser tests behind t
 <summary>Repository structure</summary>
 
 ```text
-api/index.py             Vercel entry point for the backend
-backend/main.py          FastAPI routes and progress stream
-backend/graph.py         LangGraph workflow
-backend/schemas.py       Request and result models
-backend/settings.py      Settings and defaults
-backend/agents/          Agents, model routing, copy check, input cleaning
-backend/analytics/       Pseudo-alpha, networks, agreement, classical statistics
-backend/evaluation/      Comparison with the benchmark scales
-backend/prompts/         Prompts of the agents
-src/                     Next.js web interface
-data/approved_sources/   Local evidence library, open for your own Markdown files
-data/                    Item library, known scales, benchmark scales, style guide
-scripts/                 Library encryption and a live evaluation script
-tests/                   Backend tests
-tier2_benchmark/         Replication benchmark
-tier3/                   Expert rating protocol and forms
-docs/decisions.md        Reasons behind settings the code does not explain
-ollama/Modelfile         Local model definition
-run_dev.py               Starts the backend and the web interface together
+api/index.py                      Vercel entry point for the backend
+backend/main.py                   FastAPI routes and progress stream
+backend/graph.py                  LangGraph workflow
+backend/schemas.py                Request and result models
+backend/settings.py               Settings and defaults
+backend/agents/                   Agents, model routing, copy check, input cleaning
+backend/analytics/                Pseudo-alpha, networks, agreement, classical statistics
+backend/evaluation/               Comparison with the benchmark scales
+backend/prompts/                  Prompts of the agents
+src/                              Next.js web interface
+public/                           Pipeline diagram
+data/approved_sources/            Local evidence library, open for your own Markdown files
+data/                             Item library, known scales, benchmark scales, style guide
+scripts/                          Library encryption and a live evaluation script
+scripts/Modelfile                 Local model definition
+tests/                            Backend tests
+research/replication_benchmark/   Replication benchmark
+research/expert_rating/           Expert rating protocol and forms
+docs/decisions.md                 Reasons behind settings the code does not explain
+docs/AGENT-READ.md                Setup steps for a coding assistant
+run_dev.py                        Starts the backend and the web interface together
 ```
 
 </details>

@@ -9,11 +9,8 @@
     "lint": "eslint .",
     "type-check": "tsc --noEmit",
     "test": "vitest",
-    "e2e": "playwright test",
-    "e2e:install": "playwright install chromium",
     "dev:backend": "uvicorn backend.main:app --reload",
-    "dev:python": "python run_dev.py",
-    "dev:sh": "./run_dev.sh"
+    "dev:python": "python run_dev.py"
   },
   "dependencies": {
     "@hookform/resolvers": "^3.9.1",
@@ -41,7 +38,6 @@
     "zod": "^3.23.8"
   },
   "devDependencies": {
-    "@playwright/test": "^1.59.1",
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^14.6.1",
@@ -57,5 +53,11 @@
     "tailwindcss": "^3.4.14",
     "typescript": "^5.6.3",
     "vitest": "^4.0.18"
+  },
+  "postcss": {
+    "plugins": {
+      "tailwindcss": {},
+      "autoprefixer": {}
+    }
   }
 }

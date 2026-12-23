@@ -123,7 +123,7 @@ Residual: the work-related facet is under-populated (1 item) in the corrected ru
 
 **Implication for the paper:** replace "MAPIG fails on overlapping facets" with "MAPIG is *definition-sensitive* — poorly specified constructs cross-contaminate; correctly specified ones recover cleanly." This is a stronger, more actionable finding: it quantifies the garbage-in-garbage-out boundary rather than implying an irremediable generator limit.
 
-**Fix:** none required in MAPIG core beyond the prompt hardening already in the fork; the correction is in the *evaluation harness's* construct definitions (committed to `tier2_benchmark/run_generation.py`).
+**Fix:** none required in MAPIG core beyond the prompt hardening already in the fork; the correction is in the *evaluation harness's* construct definitions (committed to `research/replication_benchmark/run_generation.py`).
 
 ### 4.7 Broken dependency pins
 `requirements.txt` pins `langgraph-checkpoint==3.0.3` (does not exist on PyPI — versions jump 3.0.1 → 4.0.0) and `langchain-core==1.2.8` (too old for `langchain-anthropic>=1.3.4`, which resolves to 1.7.4 requiring `langchain-core>=1.6.4`). Installation fails out of the box.
@@ -154,7 +154,7 @@ All 24 generated items (final run, 4 constructs) were compared to the published 
 
 ## 6. Reproducibility
 
-All benchmark artifacts live in `tier2_benchmark/` in the repo:
+All benchmark artifacts live in `research/replication_benchmark/` in the repo:
 
 | File | Purpose |
 |---|---|
@@ -166,15 +166,15 @@ All benchmark artifacts live in `tier2_benchmark/` in the repo:
 | `run_burnout_corrected.py` | Single-run corrected-definition burnout generation |
 | `run_burnout_stability.py` | Stability check (N=3) of corrected-definition burnout |
 | `copyright_check.py` | Verbatim/near-paraphrase check vs published items |
-| `gen_results.jsonl` | **Authoritative final run** — all 4 constructs, code fixes + corrected definitions |
-| `gen_results_burnout_v2.jsonl` | Corrected-definition burnout draw (stability evidence) |
-| `gen_results_burnout_stability.jsonl` | Corrected-definition burnout stability draws |
-| `gen_results_AFTER_baddef.jsonl` | Archived "after fixes, bad definition" run (superseded) |
-| `gen_results_BEFORE_fixes.jsonl` | Pre-fix baseline (superseded, diagnostic only) |
+| `results/gen_results.jsonl` | **Authoritative final run** — all 4 constructs, code fixes + corrected definitions |
+| `results/gen_results_burnout_v2.jsonl` | Corrected-definition burnout draw (stability evidence) |
+| `results/gen_results_burnout_stability.jsonl` | Corrected-definition burnout stability draws |
+| `results/gen_results_AFTER_baddef.jsonl` | Archived "after fixes, bad definition" run (superseded) |
+| `results/gen_results_BEFORE_fixes.jsonl` | Pre-fix baseline (superseded, diagnostic only) |
 
-The authoritative final result is `gen_results.jsonl` (all 4 constructs, code fixes + corrected definitions, recovery 1.0). The burnout entries in `gen_results_AFTER_baddef.jsonl` (0.667) and `gen_results_BEFORE_fixes.jsonl` (0.0) are confounded by the pre-correction definition and retained for diagnostic provenance only — not as results.
+The authoritative final result is `results/gen_results.jsonl` (all 4 constructs, code fixes + corrected definitions, recovery 1.0). The burnout entries in `results/gen_results_AFTER_baddef.jsonl` (0.667) and `results/gen_results_BEFORE_fixes.jsonl` (0.0) are confounded by the pre-correction definition and retained for diagnostic provenance only — not as results.
 
-Run with `venv/bin/python tier2_benchmark/<script>.py` (venv at repo root; dependencies installed per the fixed `requirements.txt`).
+Run with `venv/bin/python research/replication_benchmark/<script>.py` (venv at repo root; dependencies installed per the fixed `requirements.txt`).
 
 ---
 

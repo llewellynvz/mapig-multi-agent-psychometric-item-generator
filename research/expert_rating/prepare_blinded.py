@@ -6,11 +6,11 @@ Outputs:
   pilot/forms/<construct>.csv  — rating grid for data collection
   pilot/key.csv                — SECRET source key (never shown to raters)
 """
-import json, csv, os, random
+import json, csv, os, random, sys
+from pathlib import Path
 
-BASE = "/home/ldb/projects/mapig"
-TIER2 = f"{BASE}/tier2_benchmark"
-TIER3 = f"{BASE}/tier3"
+TIER3 = Path(__file__).resolve().parent
+TIER2 = TIER3.parent / "replication_benchmark"
 FORMS = f"{TIER3}/pilot/forms"
 
 CONSTRUCTS = {
@@ -74,7 +74,7 @@ def load_published():
 
 def load_generated():
     out = {}
-    for line in open(f"{TIER2}/gen_results.jsonl"):
+    for line in open(f"{TIER2}/results/gen_results.jsonl"):
         rec = json.loads(line)
         if "error" in rec or "name" not in rec:
             continue
@@ -130,4 +130,7 @@ def main():
 
 
 if __name__ == "__main__":
+    saved = [*TIER3.glob("pilot/forms/*"), *TIER3.glob("pilot/key.csv")]
+    if saved:
+        sys.exit(f"{saved[0]} already exists. Move the rating forms and key.csv away before a new run.")
     main()

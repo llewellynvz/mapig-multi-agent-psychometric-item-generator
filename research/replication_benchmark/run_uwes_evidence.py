@@ -1,5 +1,6 @@
 import sys, json, asyncio, logging, time
-sys.path.insert(0, "/home/ldb/projects/mapig")
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 logging.basicConfig(level=logging.WARNING)
 
 import numpy as np

@@ -1,128 +1,67 @@
-# dependencies
-/node_modules
-/.pnp
-.pnp.js
-.yarn/install-state.gz
-
-# next.js
-/.next/
-/out/
-
-# production
-/build
-
-# testing
-/coverage
-
-# debug
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-
-# typescript
-*.tsbuildinfo
-next-env.d.ts
-
-# env + secrets
+# Secrets, keys and certificates (never commit)
 .env
 .env.*
 !.env.example
-
-# python
-__pycache__/
-*.pyc
-*.pyo
-venv/
-
-# sqlite / checkpoints
-*.sqlite
-*.sqlite-shm
-*.sqlite-wal
-.checkpoints.sqlite*
-
-# IDEs and editors
-.cursor/
-.idea/
-.vscode/
-
-# OS
-.DS_Store
-
-# certificates and key material (never commit)
 certs/
 *.pem
 *.pfx
 
-# vercel
-.vercel
-
-# Playwright artifacts (the spec files in tests-e2e/ ARE tracked, but
-# generated outputs are not)
-/playwright-report/
-/test-results/
-/playwright/.cache/
-
-# archived files
-_archived/
-
-# desktop electron wrapper (local only)
-desktop/
-
-# internal dev / planning
-.planning/
-.claude/
-CLAUDE.md
-COST-OPTIMIZATION.md
-DEPLOYMENT-STATUS.md
-IMPLEMENTATION_COMPLETE.md
-
-# temporary files
-*.tmp
-openapi_temp.json
-backendagentsvalidator.py
-test_settings_whitespace.py
-.gitignore.frontend
-fix-directory-structure.ps1
-
-# large / duplicate media (originals at root, copies in public/)
-/synthetic.pdf
-/mapig_arc.png
-/landing_page.png
-
-# unused config
-Dockerfile
-run_dev.sh
-
-# local dev / evaluation files
-EVAL_PROMPT.md
-IMPLEMENTATION_PLAN_*.md
-nul
+# Private files kept on this machine only (never commit)
+data/published_item_library.json
+key*.csv*
+email_to_vanzyl.md
 payload.json
 test_payload.json
-test_api.py
-test_pipeline.py
-
-# specifically requested ignored files
-article_*.pdf
-network_psychometrics_skill.md
-comparison_report.md
 *.pdf
 *.ipynb
-/.planning
 
-# e2e test code (local only, not published). Backend unit tests under /tests/
-# ARE tracked — the "~290 unit tests" paper claim requires a real committed suite.
+# Drafts, planning notes and local tools (never commit)
+docs/PRD.md
+docs/linkedin-post.md
+docs/youtube-metadata.md
+docs/youtube-script.md
+COST-OPTIMIZATION.md
+DEPLOYMENT-STATUS.md
+EVAL_PROMPT.md
+IMPLEMENTATION_COMPLETE.md
+IMPLEMENTATION_PLAN_*.md
+comparison_report.md
+network_psychometrics_skill.md
+AGENTS.md
+CLAUDE.md
+REVIEW.md
+.claude/
+.planning/
+_archived/
+desktop/
 /tests-e2e/
 
-REVIEW.md
+# Dependencies
+/node_modules
+venv/
 
-# Copyrighted published item texts, kept on this machine only (never commit)
-data/published_item_library.json
+# Build output and caches
+/.next/
+/out/
+/build
+/coverage
+.vercel
+next-env.d.ts
+*.tsbuildinfo
+__pycache__/
+*.pyc
+*.pyo
 
-# Local planning docs (never commit)
-docs/PRD.md
-gsd-pipeline.sh
+# Run data, logs and temporary files
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.checkpoints.sqlite*
+npm-debug.log*
+*.tmp
 
-# Kept on this machine only: the source key of the pilot rating study and private mail
-tier3/pilot/key.csv
-tier2_benchmark/email_to_vanzyl.md
+# Editors and operating systems
+.cursor/
+.idea/
+.vscode/
+.DS_Store

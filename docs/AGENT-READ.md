@@ -5,7 +5,7 @@ MAPIG writes questionnaire items with several language models. It has a Python b
 - **Local mode** is free. Every model runs on the computer through Ollama. The literature search goes online to OpenAlex, and the development server downloads the page fonts from Google.
 - **Paid mode** uses Claude (through Anthropic or OpenRouter) and OpenAI. Each run costs money.
 
-Read `README.md`, sections "Getting started" and "Local mode", for detail. This file is the short path.
+Read [README.md](../README.md), sections "Getting started" and "Local mode", for detail. This file is the short path.
 
 ## Rules for you
 
@@ -56,7 +56,7 @@ Run these from the repo root (the folder with `run_dev.py`). On macOS and Linux,
    ```bash
    ollama pull gemma4:e2b
    ollama pull embeddinggemma
-   ollama create gemma4-e2b-mapig -f ollama/Modelfile
+   ollama create gemma4-e2b-mapig -f scripts/Modelfile
    ```
    The Modelfile sets a context window of 32,768 tokens. Without it, Ollama cuts long prompts short without an error.
 5. Start MAPIG:

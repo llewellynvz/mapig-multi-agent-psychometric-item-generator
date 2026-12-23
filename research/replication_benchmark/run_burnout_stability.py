@@ -1,5 +1,7 @@
 import sys, json, asyncio, logging, time
-sys.path.insert(0, "/home/ldb/projects/mapig")
+from pathlib import Path
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1]))
 logging.basicConfig(level=logging.WARNING)
 
 import numpy as np
@@ -8,7 +10,7 @@ from backend.checkpoint_config import create_checkpointer
 from backend.schemas import UserRequest
 from backend.agents.correlation_estimator import embed_items_sync, compute_cosine_similarity_matrix
 
-OUT = "/home/ldb/projects/mapig/tier2_benchmark/gen_results_burnout_stability.jsonl"
+OUT = HERE / "results/gen_results_burnout_stability.jsonl"
 
 BURNOUT = {
     "id": "burnout", "name": "Burnout", "item_count": 9, "is_unidimensional": False,
@@ -64,6 +66,9 @@ async def run_one(graph, c, run_idx):
 
 
 async def main():
+    if OUT.exists():
+        sys.exit(f"{OUT} holds saved results. Move it away before a new run.")
+    OUT.parent.mkdir(exist_ok=True)
     checkpointer = create_checkpointer()
     graph = build_graph(checkpointer=checkpointer)
     for i in range(1, N_RUNS + 1):
